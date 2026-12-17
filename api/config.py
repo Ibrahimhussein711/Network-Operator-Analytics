@@ -10,8 +10,10 @@ class EnvironmentEnum(str, Enum):
 class IngestionSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="P7_",
+        env_file=".env",
+        env_file_encoding="utf-8",
         case_sensitive=False,
-        extra="forbid"
+        extra="forbid",
     )
 
     ENVIRONMENT: EnvironmentEnum = EnvironmentEnum.DEVELOPMENT
@@ -22,7 +24,8 @@ class IngestionSettings(BaseSettings):
     API_KEY_REQUIRED: bool = False
     API_KEY: str = "dev-insecure-test-key"
     MAX_BATCH_SIZE: int = 100
-    STORAGE_TYPE: str = "memory"
+    STORAGE_TYPE: str = "sqlite"
+    SQLITE_DB_PATH: str = "data/p7_analytics.db"
     WATCHDOG_AUTO_EVALUATE: bool = True
     WATCHDOG_INTERVAL_SEC: float = 1.0
 
@@ -31,6 +34,23 @@ class IngestionSettings(BaseSettings):
         if self.ENVIRONMENT == EnvironmentEnum.TESTING:
             if "WATCHDOG_AUTO_EVALUATE" not in self.model_fields_set:
                 self.WATCHDOG_AUTO_EVALUATE = False
+            if "STORAGE_TYPE" not in self.model_fields_set:
+                self.STORAGE_TYPE = "memory"
+
+        if self.STORAGE_TYPE.lower() not in {"memory", "sqlite"}:
+            raise ValueError("STORAGE_TYPE must be either 'memory' or 'sqlite'.")
+
+        if self.STORAGE_TYPE.lower() == "sqlite" and not self.SQLITE_DB_PATH.strip():
+            raise ValueError("SQLITE_DB_PATH must not be empty when STORAGE_TYPE is 'sqlite'.")
+
+        if not (1 <= self.PORT <= 65535):
+            raise ValueError("PORT must be between 1 and 65535.")
+
+        if self.MAX_BATCH_SIZE < 1:
+            raise ValueError("MAX_BATCH_SIZE must be at least 1.")
+
+        if self.WATCHDOG_INTERVAL_SEC <= 0:
+            raise ValueError("WATCHDOG_INTERVAL_SEC must be greater than 0.")
 
         if self.ENVIRONMENT == EnvironmentEnum.PRODUCTION:
             if not self.API_KEY_REQUIRED:

@@ -181,3 +181,78 @@ export interface RunComparisonResponse {
   generated_at: string;
 }
 
+export interface MitreTechniqueEntry {
+  tactic: string;
+  attack_id: string;
+  attack_name: string;
+  internal_names: string[];
+  sources: string[];
+  event_count: number;
+  entity_count: number;
+  real_events: number;
+  simulated_events: number;
+  status_breakdown: Record<string, number>;
+}
+
+export interface MitreTacticGroup {
+  tactic: string;
+  technique_count: number;
+  event_count: number;
+  techniques: MitreTechniqueEntry[];
+}
+
+export interface MitreMatrixResponse {
+  campaign_id?: string | null;
+  run_id?: string | null;
+  total_events_analyzed: number;
+  unique_tactics_count: number;
+  unique_techniques_count: number;
+  tactics: MitreTacticGroup[];
+  techniques: MitreTechniqueEntry[];
+}
+
+export interface TopologyNode {
+  id: string;
+  node_type: 'host' | 'destination' | 'entity';
+  label: string;
+  host_id?: string;
+  ip?: string | null;
+  hostname?: string | null;
+  role?: string;
+  roles_observed?: string[];
+  entity_id?: string;
+  entity_type?: string;
+  parent_id?: string | null;
+  status?: EventStatus | string;
+  is_stalled?: boolean;
+  is_terminal?: boolean;
+  bytes_transferred_total?: number;
+}
+
+export interface TopologyEdge {
+  source: string;
+  target: string;
+  edge_type: 'runs_on' | 'spawned' | 'network_flow';
+  protocols?: string[];
+  ports?: number[];
+  sources?: string[];
+  attack_ids?: string[];
+  event_count?: number;
+  bytes_transferred?: number;
+}
+
+export interface AttackTopologyResponse {
+  campaign_id?: string | null;
+  run_id?: string | null;
+  summary: {
+    total_nodes: number;
+    total_hosts: number;
+    pivot_hosts: string[];
+    total_entities: number;
+    total_edges: number;
+    real_telemetry_events: number;
+    simulated_events: number;
+  };
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+}

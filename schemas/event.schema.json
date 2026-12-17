@@ -246,7 +246,7 @@
       "type": "object",
       "required": ["is_simulated", "generator", "inferred"],
       "properties": {
-        "is_simulated": { "type": "boolean", "const": true },
+        "is_simulated": { "type": "boolean" },
         "generator": { "type": "string", "minLength": 1 },
         "inferred": { "type": "boolean" }
       },

@@ -30,6 +30,7 @@ from api.storage.interface import IEventRepository, IngestionResultStatus
 from engine.clock import IClock
 from engine.tracker import LifecycleTracker
 from models.envelope import CommonEventEnvelope
+from api.ws import live_stream
 
 router = APIRouter(prefix="/events", tags=["Events & Ingestion"])
 
@@ -164,6 +165,7 @@ async def ingest_event(
     if outcome.status == IngestionResultStatus.CREATED:
         # Feed event to correlation and lifecycle tracker
         tracker.process_event(event)
+        await live_stream.broadcast_event(event)
         response.status_code = status.HTTP_201_CREATED
         return EventIngestedResponse(
             status="accepted",
@@ -353,6 +355,7 @@ async def ingest_batch(
 
         if outcome.status == IngestionResultStatus.CREATED:
             tracker.process_event(event)
+            await live_stream.broadcast_event(event)
             accepted_count += 1
             results.append(
                 BatchItemOutcome(

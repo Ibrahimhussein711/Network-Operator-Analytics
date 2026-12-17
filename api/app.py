@@ -2,25 +2,9 @@
 FastAPI application factory and instance for Project 07 Red Ingestion API.
 """
 
-import mimetypes
-from pathlib import Path
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
-
-from api.config import IngestionSettings, settings
-from api.dependencies import get_settings
-from api.routes import analytics_router, events_router, health_router
-
-# Prevent Windows registry permission errors in restricted environments
-mimetypes._mimetypes_read_windows_registry = None
-
-"""
-FastAPI application factory and instance for Project 07 Red Ingestion API.
-"""
-
 import asyncio
 from contextlib import asynccontextmanager
+import logging
 import mimetypes
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
@@ -28,8 +12,16 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.config import IngestionSettings, settings
-from api.dependencies import get_settings
-from api.routes import analytics_router, events_router, health_router
+from api.dependencies import (
+    get_event_repository,
+    get_lifecycle_tracker,
+    get_settings,
+    get_watchdog_engine,
+)
+from api.routes import analytics_router, c2_router, events_router, health_router
+from api.ws import live_stream, router as ws_router
+
+logger = logging.getLogger("p7.watchdog")
 
 # Prevent Windows registry permission errors in restricted environments
 mimetypes._mimetypes_read_windows_registry = None
@@ -44,20 +36,43 @@ def create_app(app_settings: IngestionSettings = settings) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        live_stream.set_loop(asyncio.get_running_loop())
         current_settings = app.dependency_overrides.get(get_settings, lambda: app_settings)()
+        repo = app.dependency_overrides.get(get_event_repository, get_event_repository)()
+        tracker = app.dependency_overrides.get(get_lifecycle_tracker, get_lifecycle_tracker)()
+        if len(tracker.get_all_entities()) == 0 and repo.count() > 0:
+            replayed = 0
+            offset = 0
+            batch_size = 500
+            while True:
+                batch = repo.query_events(limit=batch_size, offset=offset)
+                if not batch:
+                    break
+                for ev in batch:
+                    tracker.process_event(ev)
+                    replayed += 1
+                offset += len(batch)
+            logger.info("Restored %d persisted events into lifecycle tracker", replayed)
         watchdog_task = None
         if current_settings.WATCHDOG_AUTO_EVALUATE:
             async def watchdog_worker():
                 from api.dependencies import get_watchdog_engine
                 engine = get_watchdog_engine()
+                logger.info(
+                    "Watchdog background worker started (interval=%.1fs)",
+                    current_settings.WATCHDOG_INTERVAL_SEC,
+                )
                 while True:
                     try:
                         await asyncio.sleep(current_settings.WATCHDOG_INTERVAL_SEC)
-                        engine.check_watchdogs()
+                        emitted = engine.check_watchdogs()
+                        for ev in emitted:
+                            await live_stream.broadcast_event(ev)
                     except asyncio.CancelledError:
+                        logger.info("Watchdog background worker stopped")
                         break
                     except Exception:
-                        pass
+                        logger.exception("Error during periodic watchdog evaluation")
 
             watchdog_task = asyncio.create_task(watchdog_worker())
 
@@ -85,7 +100,9 @@ def create_app(app_settings: IngestionSettings = settings) -> FastAPI:
     # Mount API routers under /api/v1
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
+    app.include_router(c2_router, prefix="/api/v1")
     app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(ws_router, prefix="/api/v1")
 
     # Mount static assets
     if STATIC_DIR.exists():

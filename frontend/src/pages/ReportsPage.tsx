@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Download, Layers, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { FileText, Download, Shield, Server } from 'lucide-react';
 import { api } from '../services/api';
-import { CampaignReportResponse } from '../types';
+import {
+  AttackTopologyResponse,
+  CampaignReportResponse,
+  MitreMatrixResponse,
+} from '../types';
 
 interface ReportsPageProps {
   campaigns: string[];
@@ -15,6 +19,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   onSelectCampaign,
 }) => {
   const [report, setReport] = useState<CampaignReportResponse | null>(null);
+  const [mitre, setMitre] = useState<MitreMatrixResponse | null>(null);
+  const [topology, setTopology] = useState<AttackTopologyResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -23,10 +29,22 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     try {
       setLoading(true);
       setError(null);
-      const data = await api.getCampaignReport(camp);
-      setReport(data);
+      const [reportRes, mitreRes, topoRes] = await Promise.allSettled([
+        api.getCampaignReport(camp),
+        api.getMitreMatrix(camp),
+        api.getTopology(camp),
+      ]);
+
+      if (reportRes.status === 'fulfilled') {
+        setReport(reportRes.value);
+      } else {
+        throw reportRes.reason;
+      }
+
+      setMitre(mitreRes.status === 'fulfilled' ? mitreRes.value : null);
+      setTopology(topoRes.status === 'fulfilled' ? topoRes.value : null);
     } catch (e: any) {
-      setError(e.message);
+      setError(e?.message || 'Failed to generate campaign report');
     } finally {
       setLoading(false);
     }
@@ -35,12 +53,31 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   useEffect(() => {
     if (selectedCampaign) {
       fetchReport(selectedCampaign);
+    } else {
+      setReport(null);
+      setMitre(null);
+      setTopology(null);
     }
   }, [selectedCampaign]);
 
+  const hostAndDestNodes =
+    topology?.nodes.filter((n) => n.node_type === 'host' || n.node_type === 'destination') || [];
+
+  const realCount = topology?.summary.real_telemetry_events ?? 0;
+  const simCount = topology?.summary.simulated_events ?? 0;
+
   const exportJSON = () => {
     if (!report) return;
-    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const bundle = {
+      ...report,
+      telemetry_provenance: {
+        real_telemetry_events: realCount,
+        simulated_events: simCount,
+      },
+      mitre_matrix: mitre,
+      attack_topology: topology,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -73,16 +110,92 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       e.bytes_transferred_total,
       e.event_count,
     ]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' +
-      [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `entities_${report.campaign_id}.csv`);
-    document.body.appendChild(link);
+    link.href = url;
+    link.download = `entities_${report.campaign_id}.csv`;
     link.click();
-    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const exportMarkdown = () => {
+    if (!report) return;
+
+    const lines: string[] = [
+      `# Project 07: Red Analytics — Campaign Report`,
+      ``,
+      `- **Campaign ID:** \`${report.campaign_id}\``,
+      `- **Generated At:** ${new Date(report.generated_at).toISOString()}`,
+      `- **Runs Included:** ${report.runs.join(', ') || 'None'}`,
+      `- **Telemetry Provenance:** ${realCount} Real (Non-Simulated) Events / ${simCount} Simulated or Watchdog Events`,
+      ``,
+      `## Executive Summary`,
+      ``,
+      `| Metric | Value |`,
+      `| --- | ---: |`,
+      `| Total Ingested Events | ${report.total_events} |`,
+      `| Operational Runs | ${report.runs.length} |`,
+      `| Tracked Agents (P4) | ${report.total_agents} |`,
+      `| Tracked Tasks (P4) | ${report.total_tasks} |`,
+      `| Shell Sessions (P5) | ${report.total_sessions} |`,
+      `| Exfil Transfers (P6) | ${report.total_transfers} |`,
+      `| Exfiltrated Payload Bytes | ${report.bytes_transferred_total.toLocaleString()} B |`,
+      `| Watchdog Stalls | ${report.stalled_incidents} |`,
+      `| Terminal Timeouts | ${report.timeout_failures} |`,
+      `| Lab Hosts Reached | ${topology?.summary.total_hosts ?? 0} |`,
+      `| Pivot Hosts | ${topology?.summary.pivot_hosts.join(', ') || 'None'} |`,
+      ``,
+      `## Telemetry Sources`,
+      ``,
+      `| Source | Events |`,
+      `| --- | ---: |`,
+      ...Object.entries(report.events_by_source).map(([src, cnt]) => `| \`${src}\` | ${cnt} |`),
+      ``,
+      `## Hosts & Destinations Reached`,
+      ``,
+    ];
+
+    if (hostAndDestNodes.length === 0) {
+      lines.push(`_No host/destination nodes recorded._`);
+    } else {
+      lines.push(`| Node | Category | Role | IP |`);
+      lines.push(`| --- | --- | --- | --- |`);
+      hostAndDestNodes.forEach((n) => {
+        lines.push(`| ${n.label} | ${n.node_type} | ${n.role || '—'} | ${n.ip || '—'} |`);
+      });
+    }
+
+    lines.push(``, `## MITRE ATT&CK Coverage`, ``);
+    if (!mitre || mitre.techniques.length === 0) {
+      lines.push(`_No MITRE ATT&CK techniques recorded._`);
+    } else {
+      lines.push(`| ATT&CK ID | Technique | Tactic | Sources | Events | Real / Sim |`);
+      lines.push(`| --- | --- | --- | --- | ---: | --- |`);
+      mitre.techniques.forEach((t) => {
+        lines.push(
+          `| ${t.attack_id} | ${t.attack_name} | ${t.tactic} | ${t.sources.join(', ')} | ${t.event_count} | ${t.real_events} real / ${t.simulated_events} sim |`
+        );
+      });
+    }
+
+    lines.push(``, `## Entity Final Lifecycles`, ``);
+    lines.push(`| Entity ID | Type | Parent ID | Run | Status | Bytes | Events |`);
+    lines.push(`| --- | --- | --- | --- | --- | ---: | ---: |`);
+    report.entities.forEach((e) => {
+      lines.push(
+        `| \`${e.entity_id}\` | ${e.entity_type} | ${e.parent_id || '—'} | ${e.run_id} | ${e.current_status} | ${e.bytes_transferred_total.toLocaleString()} B | ${e.event_count} |`
+      );
+    });
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `campaign_report_${report.campaign_id}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -101,12 +214,16 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         <div>
           <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Executive Campaign Report</h2>
           <p style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '4px' }}>
-            Consolidated operational review, timeline summaries, and outcome metrics for command briefing.
+            Consolidated operational review, telemetry provenance, MITRE coverage, and exportable briefing.
           </p>
         </div>
 
         {report && (
-          <div style={{ display: 'flex', gap: '10px' }}>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button className="btn btn-primary" onClick={exportMarkdown}>
+              <Download size={14} />
+              <span>Export Markdown (.md)</span>
+            </button>
             <button className="btn btn-outline" onClick={exportJSON}>
               <Download size={14} />
               <span>Export JSON</span>
@@ -130,6 +247,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           alignItems: 'center',
           gap: '14px',
           marginBottom: '24px',
+          flexWrap: 'wrap',
         }}
       >
         <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-muted)' }}>SELECT CAMPAIGN:</span>
@@ -194,46 +312,29 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       {report && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
           {/* Executive KPI Grid */}
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-title">Total Ingested Events</div>
-              <div className="kpi-value font-mono">{report.total_events}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Operational Runs</div>
-              <div className="kpi-value font-mono">{report.runs.length}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Agents Active</div>
-              <div className="kpi-value font-mono" style={{ color: '#60a5fa' }}>{report.total_agents}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Tasks Executed</div>
-              <div className="kpi-value font-mono" style={{ color: '#c084fc' }}>{report.total_tasks}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Shell Sessions</div>
-              <div className="kpi-value font-mono" style={{ color: '#22d3ee' }}>{report.total_sessions}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Exfiltrated Data</div>
-              <div className="kpi-value font-mono" style={{ color: '#34d399' }}>
-                {report.bytes_transferred_total.toLocaleString()} B
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '14px' }}>
+            {[
+              { title: 'Total Ingested Events', value: report.total_events, color: '#ffffff' },
+              { title: 'Operational Runs', value: report.runs.length, color: '#94a3b8' },
+              { title: 'Agents Active', value: report.total_agents, color: '#60a5fa' },
+              { title: 'Tasks Executed', value: report.total_tasks, color: '#c084fc' },
+              { title: 'Shell Sessions', value: report.total_sessions, color: '#22d3ee' },
+              { title: 'Exfiltrated Data', value: `${report.bytes_transferred_total.toLocaleString()} B`, color: '#34d399' },
+              { title: 'Watchdog Stalls', value: report.stalled_incidents, color: '#fbbf24' },
+              { title: 'Terminal Timeouts', value: report.timeout_failures, color: '#f87171' },
+            ].map((kpi) => (
+              <div key={kpi.title} className="card" style={{ padding: '14px 16px' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px' }}>{kpi.title}</div>
+                <div className="font-mono" style={{ fontSize: '22px', fontWeight: 800, color: kpi.color }}>
+                  {kpi.value}
+                </div>
               </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Watchdog Stalls</div>
-              <div className="kpi-value font-mono" style={{ color: '#fbbf24' }}>{report.stalled_incidents}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-title">Terminal Timeouts</div>
-              <div className="kpi-value font-mono" style={{ color: '#f87171' }}>{report.timeout_failures}</div>
-            </div>
+            ))}
           </div>
 
-          {/* Report Meta Card */}
+          {/* Report Meta & Telemetry Authenticity Card */}
           <div className="card">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px', fontSize: '13px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', fontSize: '13px' }}>
               <div>
                 <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>CAMPAIGN ID: </span>
                 <span className="font-mono" style={{ fontWeight: 700 }}>{report.campaign_id}</span>
@@ -246,6 +347,104 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>RUNS INCLUDED: </span>
                 <span className="font-mono">{report.runs.join(', ') || 'None'}</span>
               </div>
+              <div>
+                <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>TELEMETRY ORIGIN: </span>
+                <span className="font-mono" style={{ color: '#34d399', fontWeight: 700 }}>
+                  {realCount} Real
+                </span>
+                <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                  {' '}/ {simCount} Sim
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* MITRE ATT&CK & Lab Hosts Summary */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(430px, 1fr))', gap: '20px' }}>
+            {/* MITRE Techniques */}
+            <div className="card">
+              <div style={{ fontWeight: 700, fontSize: '14px', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Shield size={16} color="#a855f7" />
+                <span>MITRE ATT&CK Techniques Used ({mitre?.unique_techniques_count ?? 0})</span>
+              </div>
+              <div className="table-container" style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>ATT&CK ID</th>
+                      <th>Tactic</th>
+                      <th>Sources</th>
+                      <th>Events</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {!mitre || mitre.techniques.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '18px' }}>
+                          No techniques recorded.
+                        </td>
+                      </tr>
+                    ) : (
+                      mitre.techniques.map((t) => (
+                        <tr key={`${t.tactic}-${t.attack_id}`}>
+                          <td className="font-mono" style={{ fontWeight: 700, color: '#38bdf8' }}>{t.attack_id}</td>
+                          <td>{t.tactic}</td>
+                          <td className="font-mono" style={{ fontSize: '11px' }}>{t.sources.join(', ')}</td>
+                          <td className="font-mono">{t.event_count}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Hosts & Destinations */}
+            <div className="card">
+              <div style={{ fontWeight: 700, fontSize: '14px', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Server size={16} color="#22d3ee" />
+                <span>Hosts & Destinations Reached ({hostAndDestNodes.length})</span>
+              </div>
+              <div className="table-container" style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Host / Node</th>
+                      <th>Category</th>
+                      <th>Role</th>
+                      <th>IP</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hostAndDestNodes.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} style={{ textAlign: 'center', color: 'var(--text-dim)', padding: '18px' }}>
+                          No host nodes recorded.
+                        </td>
+                      </tr>
+                    ) : (
+                      hostAndDestNodes.map((n) => (
+                        <tr key={n.id}>
+                          <td className="font-mono" style={{ fontWeight: 700 }}>{n.label}</td>
+                          <td className="font-mono" style={{ fontSize: '11px' }}>{n.node_type}</td>
+                          <td>
+                            <span
+                              className="badge"
+                              style={{
+                                background: n.role === 'pivot' ? 'rgba(245, 158, 11, 0.2)' : 'var(--bg-darker)',
+                                color: n.role === 'pivot' ? '#fbbf24' : 'inherit',
+                              }}
+                            >
+                              {n.role || '—'}
+                            </span>
+                          </td>
+                          <td className="font-mono">{n.ip || '—'}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
@@ -255,7 +454,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               Entity Final Lifecycles & Telemetry Outcomes
             </div>
 
-            <div className="table-container">
+            <div className="table-container" style={{ overflowX: 'auto' }}>
               <table>
                 <thead>
                   <tr>

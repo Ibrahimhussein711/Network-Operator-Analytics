@@ -23,6 +23,16 @@ from models.details.p7_analytics import (
 from models.enums import P7StalledTriggerEnum, P7TimeoutTriggerEnum, StatusEnum
 from models.envelope import CommonEventEnvelope
 
+import logging
+
+logger = logging.getLogger("p7.watchdog")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("[%(asctime)s] %(levelname)s [%(name)s] %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+
 
 class WatchdogEngine:
     """
@@ -273,3 +283,11 @@ class WatchdogEngine:
         payload_hash = compute_canonical_payload_hash(event)
         self._repo.save_if_absent(event, payload_hash)
         self._tracker.process_event(event)
+        logger.warning(
+            "Watchdog emitted %s (status=%s) | campaign=%s run=%s entity=%s",
+            event.type,
+            event.status,
+            event.campaign_id,
+            event.run_id,
+            event.correlation.entity_id,
+        )

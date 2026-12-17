@@ -1,13 +1,68 @@
-import React from 'react';
-import { BarChart3, PieChart, Activity, Zap } from 'lucide-react';
-import { AnalyticsOverviewResponse, EntitySummary } from '../types';
+import React, { useEffect, useState } from 'react';
+import { PieChart, Activity, Zap, Shield, Layers } from 'lucide-react';
+import {
+  AnalyticsOverviewResponse,
+  AttackTopologyResponse,
+  EntitySummary,
+  MitreMatrixResponse,
+} from '../types';
+import { api } from '../services/api';
+import { TopologyGraph } from '../components/TopologyGraph';
 
 interface AnalyticsPageProps {
   overview: AnalyticsOverviewResponse | null;
   entities: EntitySummary[];
+  selectedCampaign?: string;
+  selectedRun?: string;
 }
 
-export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ overview, entities }) => {
+const SOURCE_BADGES: Record<string, { label: string; color: string }> = {
+  p4_c2: { label: 'P4', color: '#3b82f6' },
+  p5_shell: { label: 'P5', color: '#a855f7' },
+  p6_exfil: { label: 'P6', color: '#06b6d4' },
+};
+
+const STATUS_DOTS: Record<string, string> = {
+  running: '#10b981',
+  completed: '#3b82f6',
+  stalled: '#f59e0b',
+  timeout: '#ef4444',
+  failed: '#dc2626',
+  pending: '#8b5cf6',
+  unknown: '#64748b',
+};
+
+export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
+  overview,
+  entities,
+  selectedCampaign,
+  selectedRun,
+}) => {
+  const [mitre, setMitre] = useState<MitreMatrixResponse | null>(null);
+  const [topology, setTopology] = useState<AttackTopologyResponse | null>(null);
+  const [loadingIntel, setLoadingIntel] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingIntel(true);
+    Promise.allSettled([
+      api.getMitreMatrix(selectedCampaign || undefined, selectedRun || undefined),
+      api.getTopology(selectedCampaign || undefined, selectedRun || undefined),
+    ])
+      .then(([mitreRes, topoRes]) => {
+        if (!active) return;
+        if (mitreRes.status === 'fulfilled') setMitre(mitreRes.value);
+        if (topoRes.status === 'fulfilled') setTopology(topoRes.value);
+      })
+      .finally(() => {
+        if (active) setLoadingIntel(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCampaign, selectedRun, overview?.total_events]);
+
   const totalEvents = overview?.total_events || 0;
   const sources = overview?.events_by_source || {};
   const types = overview?.events_by_type || {};
@@ -22,13 +77,228 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ overview, entities
   return (
     <div className="page-container">
       <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Operational Analytics & Telemetry Breakdown</h2>
+        <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Operational Analytics & Attack Intelligence</h2>
         <p style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '4px' }}>
-          Aggregate analysis of ingested events, telemetry distribution, and lifecycle state metrics.
+          MITRE ATT&CK coverage matrix, host pivot topology, telemetry distribution, and entity lifecycle metrics.
         </p>
       </div>
 
-      {/* Grid: Events by Type & Entity Lifecycles */}
+      {/* 1) Attack & Pivot Topology Graph */}
+      <TopologyGraph topology={topology} loading={loadingIntel} />
+
+      {/* 2) MITRE ATT&CK Coverage Matrix */}
+      <div className="card" style={{ marginBottom: '24px' }}>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+            marginBottom: '16px',
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 700, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Shield size={18} color="#a855f7" />
+              <span>MITRE ATT&CK Coverage Matrix</span>
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
+              Techniques grouped by tactic across P4 C2, P5 Shell, and P6 Exfiltration feeds with live entity outcomes.
+            </div>
+          </div>
+
+          {mitre && (
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', fontSize: '12px' }}>
+              <span
+                className="font-mono"
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  background: 'var(--bg-darker)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                Tactics: {mitre.unique_tactics_count}
+              </span>
+              <span
+                className="font-mono"
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  background: 'var(--bg-darker)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                Techniques: {mitre.unique_techniques_count}
+              </span>
+              <span
+                className="font-mono"
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  background: 'var(--bg-darker)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                Events: {mitre.total_events_analyzed}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {!mitre || mitre.tactics.length === 0 ? (
+          <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-dim)', fontSize: '13px' }}>
+            No MITRE ATT&CK techniques recorded for the selected scope yet.
+          </div>
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(270px, 1fr))',
+              gap: '16px',
+            }}
+          >
+            {mitre.tactics.map((tacticGroup) => (
+              <div
+                key={tacticGroup.tactic}
+                style={{
+                  background: 'var(--bg-darker)',
+                  border: '1px solid var(--border)',
+                  borderRadius: '10px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    borderBottom: '1px solid var(--border)',
+                    paddingBottom: '8px',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '13px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Layers size={14} color="#c084fc" />
+                    <span>{tacticGroup.tactic}</span>
+                  </div>
+                  <span className="font-mono" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    {tacticGroup.technique_count} tech • {tacticGroup.event_count} ev
+                  </span>
+                </div>
+
+                {tacticGroup.techniques.map((tech) => (
+                  <div
+                    key={`${tech.tactic}-${tech.attack_id}`}
+                    style={{
+                      padding: '10px',
+                      borderRadius: '8px',
+                      background: 'rgba(15, 23, 42, 0.75)',
+                      border: '1px solid rgba(148, 163, 184, 0.16)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        className="font-mono"
+                        style={{
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          color: '#38bdf8',
+                        }}
+                      >
+                        {tech.attack_id}
+                      </span>
+                      <div style={{ display: 'flex', gap: '4px' }}>
+                        {tech.sources.map((src) => {
+                          const badge = SOURCE_BADGES[src] || { label: src.toUpperCase(), color: '#64748b' };
+                          return (
+                            <span
+                              key={src}
+                              className="font-mono"
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                                background: `${badge.color}22`,
+                                color: badge.color,
+                                border: `1px solid ${badge.color}55`,
+                              }}
+                            >
+                              {badge.label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: '12px', fontWeight: 600, marginTop: '4px', color: '#e2e8f0' }}>
+                      {tech.attack_name}
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        gap: '6px',
+                        marginTop: '8px',
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <span className="font-mono">
+                        {tech.event_count} events • {tech.entity_count} entities
+                      </span>
+                      <span className="font-mono">
+                        {tech.real_events > 0 && (
+                          <span style={{ color: '#34d399' }}>Real: {tech.real_events}</span>
+                        )}
+                        {tech.real_events > 0 && tech.simulated_events > 0 && ' / '}
+                        {tech.simulated_events > 0 && (
+                          <span style={{ color: 'var(--text-dim)' }}>Sim: {tech.simulated_events}</span>
+                        )}
+                      </span>
+                    </div>
+
+                    {/* Entity Outcome Status Breakdown */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '8px' }}>
+                      {Object.entries(tech.status_breakdown).map(([statusKey, count]) => (
+                        <span
+                          key={statusKey}
+                          className="font-mono"
+                          style={{
+                            fontSize: '10px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            color: '#cbd5e1',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: '7px',
+                              height: '7px',
+                              borderRadius: '50%',
+                              background: STATUS_DOTS[statusKey] || '#64748b',
+                            }}
+                          />
+                          {statusKey}: {count}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Grid: Events by Source & Entity Lifecycles */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px', marginBottom: '24px' }}>
         {/* Events by Source Breakdown */}
         <div className="card">

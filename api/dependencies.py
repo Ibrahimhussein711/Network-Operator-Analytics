@@ -6,6 +6,7 @@ from fastapi.security import APIKeyHeader
 from .config import EnvironmentEnum, IngestionSettings, settings
 from .storage.interface import IEventRepository
 from .storage.memory import ThreadSafeInMemoryEventRepository
+from .storage.sqlite import SQLiteEventRepository
 from engine.clock import IClock, SystemClock
 from engine.tracker import LifecycleTracker
 from engine.watchdog import WatchdogEngine
@@ -19,11 +20,16 @@ _tracker_instance: Optional[LifecycleTracker] = None
 _watchdog_instance: Optional[WatchdogEngine] = None
 _clock_instance: Optional[IClock] = None
 
+def _build_repository() -> IEventRepository:
+    if settings.STORAGE_TYPE.lower() == "sqlite":
+        return SQLiteEventRepository(db_path=settings.SQLITE_DB_PATH)
+    return ThreadSafeInMemoryEventRepository()
+
 def get_event_repository() -> IEventRepository:
     """Dependency provider returning the event repository instance."""
     global _repository_instance
     if _repository_instance is None:
-        _repository_instance = ThreadSafeInMemoryEventRepository()
+        _repository_instance = _build_repository()
     return _repository_instance
 
 def get_lifecycle_tracker() -> LifecycleTracker:
@@ -61,6 +67,8 @@ def get_watchdog_engine() -> WatchdogEngine:
 def reset_event_repository(clock: Optional[IClock] = None) -> None:
     """Utility for testing teardown/isolation."""
     global _repository_instance, _tracker_instance, _watchdog_instance, _clock_instance
+    if _repository_instance is not None and hasattr(_repository_instance, "close"):
+        _repository_instance.close()
     _repository_instance = ThreadSafeInMemoryEventRepository()
     _tracker_instance = LifecycleTracker()
     _clock_instance = clock or SystemClock()

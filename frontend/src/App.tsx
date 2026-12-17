@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Sidebar, PageId } from './components/Sidebar';
 import { Header } from './components/Header';
 import { EventModal } from './components/EventModal';
@@ -39,8 +39,10 @@ export const App: React.FC = () => {
   // Active modal
   const [selectedEventModal, setSelectedEventModal] = useState<CommonEventEnvelope | null>(null);
 
-  // Auto-polling
+  // Auto-polling & WebSocket live stream
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [wsConnected, setWsConnected] = useState(false);
+  const wsRefreshTimerRef = useRef<number | null>(null);
 
   // Fetch campaigns
   const fetchCampaigns = useCallback(async () => {
@@ -101,12 +103,103 @@ export const App: React.FC = () => {
     refreshAllData();
   }, [refreshAllData]);
 
-  // Auto refresh interval
+  // Auto refresh interval (slower heartbeat when WebSocket is connected)
   useEffect(() => {
     if (!autoRefresh) return;
-    const interval = setInterval(refreshAllData, 3000);
+    const interval = setInterval(refreshAllData, wsConnected ? 15000 : 3000);
     return () => clearInterval(interval);
-  }, [autoRefresh, refreshAllData]);
+  }, [autoRefresh, wsConnected, refreshAllData]);
+
+  // Real-time WebSocket stream
+  useEffect(() => {
+    if (!autoRefresh) {
+      setWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let pingTimer: number | null = null;
+
+    const connect = () => {
+      if (cancelled) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const qs = new URLSearchParams();
+      if (selectedCampaign) qs.append('campaign_id', selectedCampaign);
+      if (selectedRun) qs.append('run_id', selectedRun);
+      const queryStr = qs.toString();
+      const wsUrl = `${proto}//${window.location.host}/api/v1/ws/live${queryStr ? `?${queryStr}` : ''}`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        if (cancelled) return;
+        setWsConnected(true);
+        pingTimer = window.setInterval(() => {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send('ping');
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (evt) => {
+        if (cancelled) return;
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.kind === 'telemetry_event' && msg.event) {
+            const incoming = msg.event as CommonEventEnvelope;
+            setEvents((prev) => {
+              if (prev.some((e) => e.event_id === incoming.event_id)) {
+                return prev;
+              }
+              return [...prev, incoming].slice(-100);
+            });
+
+            if (wsRefreshTimerRef.current !== null) {
+              window.clearTimeout(wsRefreshTimerRef.current);
+            }
+            wsRefreshTimerRef.current = window.setTimeout(() => {
+              refreshAllData();
+            }, 150);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!cancelled) {
+          setWsConnected(false);
+          reconnectTimer = window.setTimeout(connect, 3000);
+        }
+      };
+
+      ws.onerror = () => {
+        ws?.close();
+      };
+    };
+
+    connect();
+
+    return () => {
+      cancelled = true;
+      setWsConnected(false);
+      if (pingTimer !== null) window.clearInterval(pingTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (wsRefreshTimerRef.current !== null) {
+        window.clearTimeout(wsRefreshTimerRef.current);
+        wsRefreshTimerRef.current = null;
+      }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
+  }, [autoRefresh, selectedCampaign, selectedRun, refreshAllData]);
 
   // Trigger Demo Scenario
   const handleTriggerDemo = async (scenario: any) => {
@@ -183,7 +276,12 @@ export const App: React.FC = () => {
           )}
 
           {currentPage === 'analytics' && (
-            <AnalyticsPage overview={overview} entities={entities} />
+            <AnalyticsPage
+              overview={overview}
+              entities={entities}
+              selectedCampaign={selectedCampaign}
+              selectedRun={selectedRun}
+            />
           )}
 
           {currentPage === 'reports' && (

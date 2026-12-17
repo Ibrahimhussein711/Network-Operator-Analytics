@@ -1,4 +1,4 @@
-from typing import Literal, Optional
+from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, model_validator
 from .enums import EndpointRoleEnum, EntityTypeEnum, ProtocolEnum
 
@@ -52,6 +52,6 @@ class Correlation(BaseModel):
 class Metadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    is_simulated: Literal[True] = True
+    is_simulated: bool = True
     generator: str = Field(..., min_length=1)
     inferred: bool = False

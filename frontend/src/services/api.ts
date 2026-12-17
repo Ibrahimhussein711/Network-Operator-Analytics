@@ -1,10 +1,12 @@
 import {
   AlertsResponse,
   AnalyticsOverviewResponse,
+  AttackTopologyResponse,
   CampaignReportResponse,
   CommonEventEnvelope,
   EntitySummary,
   HealthResponse,
+  MitreMatrixResponse,
 } from '../types';
 
 const API_BASE = '/api/v1';
@@ -102,6 +104,23 @@ export const api = {
     request<any>(
       `/analytics/campaigns/${encodeURIComponent(campaignId)}/compare?run_a=${encodeURIComponent(runA)}&run_b=${encodeURIComponent(runB)}`
     ),
+    
+  // Operational Intelligence (MITRE Matrix & Attack Topology)
+  getMitreMatrix: (campaignId?: string | null, runId?: string | null) => {
+    const sp = new URLSearchParams();
+    if (campaignId) sp.append('campaign_id', campaignId);
+    if (runId) sp.append('run_id', runId);
+    const qs = sp.toString();
+    return request<MitreMatrixResponse>(`/analytics/mitre${qs ? `?${qs}` : ''}`);
+  },
+
+  getTopology: (campaignId?: string | null, runId?: string | null) => {
+    const sp = new URLSearchParams();
+    if (campaignId) sp.append('campaign_id', campaignId);
+    if (runId) sp.append('run_id', runId);
+    const qs = sp.toString();
+    return request<AttackTopologyResponse>(`/analytics/topology${qs ? `?${qs}` : ''}`);
+  },
 
   // Watchdog Trigger
   triggerWatchdogs: (campaignId?: string | null, runId?: string | null) => {

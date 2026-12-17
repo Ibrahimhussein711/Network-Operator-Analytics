@@ -40,3 +40,9 @@ frontend/.vite/
 *.swo
 .DS_Store
 Thumbs.db
+
+# SQLite Database
+data/
+*.db
+*.db-wal
+*.db-shm

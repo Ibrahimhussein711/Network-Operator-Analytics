@@ -4,11 +4,6 @@ import {
   CheckCircle,
   ArrowRight,
   GitCompare,
-  TrendingDown,
-  TrendingUp,
-  AlertCircle,
-  Activity,
-  Boxes,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { EntitySummary, RunComparisonResponse } from '../types';
@@ -243,6 +238,12 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                   </div>
                 </div>
 
+                {runs.length === 1 && (
+                  <div style={{ color: 'var(--text-dim)', fontSize: '12px', marginTop: '10px' }}>
+                    Only 1 run found in this campaign. Ingest or inject telemetry with a second run ID (e.g. run-02) to compare separate exercise runs.
+                  </div>
+                )}
+
                 {compareError && (
                   <div style={{ color: '#ff4d6d', fontSize: '12px', marginTop: '10px' }}>
                     {compareError}
@@ -250,7 +251,7 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                 )}
               </div>
 
-              {/* Comparison Output Cards */}
+              {/* Comparison Output Cards & Side-by-Side Table */}
               {comparison && (
                 <div
                   style={{
@@ -273,27 +274,138 @@ export const CampaignsPage: React.FC<CampaignsPageProps> = ({
                       </div>
                     </div>
                     <div className="glass-card" style={{ padding: '12px' }}>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Unique Entities &Delta;</div>
-                      <div style={{ fontSize: '18px', fontWeight: 700, fontFamily: 'JetBrains Mono', color: '#a855f7' }}>
-                        {comparison.differences.unique_entities_delta > 0 ? `+${comparison.differences.unique_entities_delta}` : comparison.differences.unique_entities_delta}
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Completed &Delta;</div>
+                      <div style={{ fontSize: '18px', fontWeight: 700, fontFamily: 'JetBrains Mono', color: '#10b981' }}>
+                        {comparison.differences.completed_entities_delta > 0 ? `+${comparison.differences.completed_entities_delta}` : comparison.differences.completed_entities_delta}
                       </div>
                     </div>
                     <div className="glass-card" style={{ padding: '12px' }}>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Stalled Entities &Delta;</div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Stalled &Delta;</div>
                       <div style={{ fontSize: '18px', fontWeight: 700, fontFamily: 'JetBrains Mono', color: '#ffb703' }}>
                         {comparison.differences.stalled_entities_delta > 0 ? `+${comparison.differences.stalled_entities_delta}` : comparison.differences.stalled_entities_delta}
                       </div>
                     </div>
                     <div className="glass-card" style={{ padding: '12px' }}>
-                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Alerts &Delta;</div>
-                      <div style={{ fontSize: '18px', fontWeight: 700, fontFamily: 'JetBrains Mono', color: '#ef233c' }}>
-                        {comparison.differences.alerts_delta > 0 ? `+${comparison.differences.alerts_delta}` : comparison.differences.alerts_delta}
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Exfil Bytes &Delta;</div>
+                      <div style={{ fontSize: '18px', fontWeight: 700, fontFamily: 'JetBrains Mono', color: '#22d3ee' }}>
+                        {comparison.differences.bytes_transferred_delta > 0
+                          ? `+${comparison.differences.bytes_transferred_delta.toLocaleString()} B`
+                          : `${comparison.differences.bytes_transferred_delta.toLocaleString()} B`}
                       </div>
                     </div>
                   </div>
 
+                  {/* Side-by-Side Run Comparison Table */}
+                  <div className="table-container" style={{ marginBottom: '14px' }}>
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Metric</th>
+                          <th>{comparison.run_a.run_id} (A)</th>
+                          <th>{comparison.run_b.run_id} (B)</th>
+                          <th>Delta (B - A)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[
+                          {
+                            label: 'Total Events',
+                            a: comparison.run_a.total_events,
+                            b: comparison.run_b.total_events,
+                            delta: comparison.differences.event_count_delta,
+                          },
+                          {
+                            label: 'Unique Entities',
+                            a: comparison.run_a.unique_entities,
+                            b: comparison.run_b.unique_entities,
+                            delta: comparison.differences.unique_entities_delta,
+                          },
+                          {
+                            label: 'Completed Entities',
+                            a: comparison.run_a.completed_entities,
+                            b: comparison.run_b.completed_entities,
+                            delta: comparison.differences.completed_entities_delta,
+                          },
+                          {
+                            label: 'Failed / Timed Out',
+                            a: comparison.run_a.failed_entities,
+                            b: comparison.run_b.failed_entities,
+                            delta: comparison.differences.failed_entities_delta,
+                          },
+                          {
+                            label: 'Stalled Entities',
+                            a: comparison.run_a.stalled_entities,
+                            b: comparison.run_b.stalled_entities,
+                            delta: comparison.differences.stalled_entities_delta,
+                          },
+                          {
+                            label: 'Recovered Alerts',
+                            a: comparison.run_a.recovered_count,
+                            b: comparison.run_b.recovered_count,
+                            delta: comparison.run_b.recovered_count - comparison.run_a.recovered_count,
+                          },
+                          {
+                            label: 'Total Alerts',
+                            a: comparison.run_a.total_alerts,
+                            b: comparison.run_b.total_alerts,
+                            delta: comparison.differences.alerts_delta,
+                          },
+                        ].map((row) => (
+                          <tr key={row.label}>
+                            <td style={{ fontWeight: 600 }}>{row.label}</td>
+                            <td className="font-mono">{row.a}</td>
+                            <td className="font-mono">{row.b}</td>
+                            <td
+                              className="font-mono"
+                              style={{
+                                fontWeight: 700,
+                                color: row.delta > 0 ? '#60a5fa' : row.delta < 0 ? '#f87171' : 'var(--text-muted)',
+                              }}
+                            >
+                              {row.delta > 0 ? `+${row.delta}` : row.delta}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr>
+                          <td style={{ fontWeight: 600 }}>Exfiltrated Bytes</td>
+                          <td className="font-mono">{comparison.run_a.bytes_transferred.toLocaleString()} B</td>
+                          <td className="font-mono">{comparison.run_b.bytes_transferred.toLocaleString()} B</td>
+                          <td className="font-mono" style={{ fontWeight: 700, color: '#22d3ee' }}>
+                            {comparison.differences.bytes_transferred_delta > 0
+                              ? `+${comparison.differences.bytes_transferred_delta.toLocaleString()} B`
+                              : `${comparison.differences.bytes_transferred_delta.toLocaleString()} B`}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style={{ fontWeight: 600 }}>Duration (sec)</td>
+                          <td className="font-mono">
+                            {comparison.run_a.duration_sec != null ? `${comparison.run_a.duration_sec}s` : '—'}
+                          </td>
+                          <td className="font-mono">
+                            {comparison.run_b.duration_sec != null ? `${comparison.run_b.duration_sec}s` : '—'}
+                          </td>
+                          <td className="font-mono" style={{ color: 'var(--text-muted)' }}>—</td>
+                        </tr>
+                        <tr>
+                          <td style={{ fontWeight: 600 }}>Techniques</td>
+                          <td className="font-mono" style={{ fontSize: '11px' }}>
+                            {comparison.run_a.technique_ids.join(', ') || '—'}
+                          </td>
+                          <td className="font-mono" style={{ fontSize: '11px' }}>
+                            {comparison.run_b.technique_ids.join(', ') || '—'}
+                          </td>
+                          <td className="font-mono" style={{ fontSize: '11px', color: '#a855f7' }}>
+                            {comparison.differences.new_techniques_in_run_b.length > 0
+                              ? `+${comparison.differences.new_techniques_in_run_b.join(', ')}`
+                              : 'No new'}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
                   {comparison.differences.new_techniques_in_run_b.length > 0 && (
-                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <div style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                       <span>New Techniques in {comparison.run_b.run_id}:</span>
                       {comparison.differences.new_techniques_in_run_b.map((t) => (
                         <span key={t} className="badge badge-p6">

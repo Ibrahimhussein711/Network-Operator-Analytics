@@ -19,7 +19,9 @@ from api.storage.interface import IEventRepository
 from engine.clock import IClock
 from engine.tracker import LifecycleTracker, EntityState
 from engine.watchdog import WatchdogEngine
+from engine.intelligence import build_attack_topology, build_mitre_matrix
 from models.envelope import CommonEventEnvelope
+from api.ws import live_stream
 
 router = APIRouter(prefix="", tags=["Analytics & Reporting"])
 
@@ -391,7 +393,10 @@ def trigger_watchdogs(
     engine: WatchdogEngine = Depends(get_watchdog_engine),
 ) -> List[CommonEventEnvelope]:
     """Manually triggers a watchdog evaluation cycle and returns newly emitted P7 events."""
-    return engine.check_watchdogs(campaign_id=campaign_id, run_id=run_id)
+    emitted = engine.check_watchdogs(campaign_id=campaign_id, run_id=run_id)
+    for ev in emitted:
+        live_stream.publish_event_sync(ev)
+    return emitted
 
 
 # ==============================================================================
@@ -493,34 +498,16 @@ def inject_demo_scenario(
     tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
     clock: IClock = Depends(get_system_clock),
 ) -> Dict[str, Any]:
-    from synthetic.scenarios import (
-        generate_normal_scenario,
-        generate_agent_stalled_scenario,
-        generate_task_stalled_scenario,
-        generate_session_handshake_timeout_scenario,
-        generate_established_session_stalled_scenario,
-        generate_transfer_stalled_scenario,
-        generate_mixed_campaign_scenario,
-        generate_stalled_scenario,
-    )
+    from synthetic.scenarios import SCENARIO_BUILDERS
     from api.hashing import compute_canonical_payload_hash
     from uuid import uuid4
 
     cid = campaign_id or f"demo-{scenario.replace('_', '-')}-{uuid4().hex[:6]}"
     rid = run_id or "run-01"
 
-    builders = {
-        "normal": generate_normal_scenario,
-        "agent_stalled": generate_agent_stalled_scenario,
-        "task_stalled": generate_task_stalled_scenario,
-        "handshake_timeout": generate_session_handshake_timeout_scenario,
-        "session_stalled": generate_established_session_stalled_scenario,
-        "transfer_stalled": generate_transfer_stalled_scenario,
-        "mixed": generate_mixed_campaign_scenario,
-        "stalled": generate_stalled_scenario,
-    }
+    builders = SCENARIO_BUILDERS
 
-    builder = builders.get(scenario, generate_normal_scenario)
+    builder = builders.get(scenario, builders["normal"])
     raw_events = builder(campaign_id=cid, run_id=rid)
 
     now = clock.now()
@@ -532,6 +519,7 @@ def inject_demo_scenario(
         h = compute_canonical_payload_hash(ev)
         repo.save_if_absent(ev, h)
         tracker.process_event(ev)
+        live_stream.publish_event_sync(ev)
         ingested += 1
 
     return {
@@ -541,3 +529,42 @@ def inject_demo_scenario(
         "run_id": rid,
         "events_injected": ingested,
     }
+
+@router.get(
+    "/analytics/mitre",
+    summary="Get MITRE ATT&CK coverage matrix",
+)
+def get_mitre_matrix(
+    campaign_id: Optional[str] = Query(None, description="Optional campaign scope"),
+    run_id: Optional[str] = Query(None, description="Optional run scope"),
+    repo: IEventRepository = Depends(get_event_repository),
+    tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
+) -> Dict[str, Any]:
+    events = repo.query_events(campaign_id=campaign_id, run_id=run_id, limit=10000)
+    entities = tracker.get_all_entities(campaign_id=campaign_id, run_id=run_id)
+    return build_mitre_matrix(
+        events=events,
+        entities=entities,
+        campaign_id=campaign_id,
+        run_id=run_id,
+    )
+
+
+@router.get(
+    "/analytics/topology",
+    summary="Get Host, Destination, and Entity pivot topology graph",
+)
+def get_attack_topology(
+    campaign_id: Optional[str] = Query(None, description="Optional campaign scope"),
+    run_id: Optional[str] = Query(None, description="Optional run scope"),
+    repo: IEventRepository = Depends(get_event_repository),
+    tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
+) -> Dict[str, Any]:
+    events = repo.query_events(campaign_id=campaign_id, run_id=run_id, limit=10000)
+    entities = tracker.get_all_entities(campaign_id=campaign_id, run_id=run_id)
+    return build_attack_topology(
+        events=events,
+        entities=entities,
+        campaign_id=campaign_id,
+        run_id=run_id,
+    )
