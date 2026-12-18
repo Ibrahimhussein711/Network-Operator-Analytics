@@ -1,10 +1,12 @@
-# Project 07: Data Model & Single C2 Interface Specification
+# Project 07: Data Model & C2-First Interface Specification
 
 ## 1. Architectural Principle: Single Upstream C2 Interface
-Project 07 (Network Operator Analytics) does **not** connect directly to individual implants, reverse shells, or exfiltration receivers on lab hosts. All operational telemetry enters through a unified ingestion contract (`CommonEventEnvelope`):
-- **Primary P4 C2 Relay Interface (`POST /api/v1/c2/ingest` + `adapters/c2_adapter.py`):** Accepts raw P4 C2 server payloads (agent registrations, beacon check-ins, C2 tasks, and C2-relayed P5 shell / P6 exfiltration tasks) and automatically binds child operations to their spawning C2 agent via `correlation.parent_id`.
+Project 07 (Network Operator Analytics) operates as a **C2-first analytics platform**. All operational telemetry enters through a unified ingestion contract (`CommonEventEnvelope`):
+- **Primary P4 C2 Relay Interface (`POST /api/v1/c2/ingest` + `adapters/c2_adapter.py`):** Accepts raw P4 C2 server payloads (agent registrations, beacon check-ins, C2 tasks, and C2-relayed P5 shell / P6 exfiltration tasks) and correlates child operations to their spawning C2 agent via `correlation.parent_id`.
 - **Canonical Ingestion API (`POST /api/v1/events`, `POST /api/v1/events/batch`):** Accepts pre-normalized `CommonEventEnvelope` payloads.
-- **Real Network Telemetry Adapter (`adapters/zeek_adapter.py`):** Converts real Zeek `conn.log` captures (TSV / JSONL) into the exact same `CommonEventEnvelope` contract with automatic multi-hop pivot host detection.
+- **Synthetic Mode (`P7_SYNTHETIC_MODE=true`):** Executes the 5 C2-first scenarios (`synthetic/c2_scenarios.py`) through the exact same `c2_adapter.py` -> `normalizer.py` -> SQLite -> `LifecycleTracker` -> WebSocket pipeline.
+
+> **Pending Real P4 Integration Note:** No genuine P4 C2 server output has been provided or verified yet. `samples/c2_relay_sample.json` is a manually authored synthetic fixture (`is_simulated=true`). Likewise, `agent_stopped` and `agent_failed` are synthetic/optional C2 lifecycle events and do not represent verified upstream P4 protocol compatibility.
 
 ---
 
@@ -18,53 +20,73 @@ Every event stored in SQLite (`data/p7_analytics.db`) and replayed into `Lifecyc
 | `campaign_id` | `str` | Exercise/campaign identifier for multi-campaign isolation. |
 | `run_id` | `str` | Exercise run identifier (e.g., `run-01`, `run-02`) for historical comparison. |
 | `ts` | `datetime` | Source event timestamp (UTC ISO-8601). |
-| `received_at` | `datetime?` | Authoritative server receipt timestamp assigned on ingestion (used by WatchdogEngine). |
+| `received_at` | `datetime?` | Authoritative server receipt timestamp assigned on ingestion (used by `WatchdogEngine`). |
 | `source` | `SourceEnum` | `p4_c2`, `p5_shell`, `p6_exfil`, or internal `p7_analytics`. |
-| `type` | `str` | Canonical event type (20 strict types mapped 1:1 to `source` and `status`). |
+| `type` | `str` | Canonical event type (22 strict types mapped 1:1 to `source` and `status`). |
 | `status` | `StatusEnum` | `pending`, `running`, `completed`, `failed`, `stalled`, or `timeout`. |
 | `host` | `HostEndpoint` | Originating lab host (`host_id`, `ip`, `hostname`, `role`). |
 | `destination` | `DestinationEndpoint?` | Target/C2/listener/receiver endpoint (`ip`, `hostname`, `port`, `protocol`, `role`). |
 | `technique` | `Technique` | Internal capability + MITRE ATT&CK mapping (`id`, `internal_name`, `attack_id`, `attack_name`, `tactic`). |
-| `correlation` | `Correlation` | Entity identity & lineage (`entity_id`, `entity_type`, `parent_id`). |
+| `correlation` | `Correlation` | Entity identity & lineage (`entity_id`, `entity_type`, `parent_id`, `incarnation_id`). |
 | `timeout_sec` | `int?` | Positive watchdog deadline (mandatory on initiation events, forbidden on `p7_analytics` events). |
+| `timeout_origin` | `str?` | `"source"` if supplied by upstream payload, `"internal_policy"` if `P7_DEFAULT_INTERNAL_TIMEOUT_SEC` was applied. |
+| `sequence_number` | `int?` | Optional monotonic source sequence number used for out-of-order detection. |
 | `bytes_transferred_delta` | `int?` | Incremental bytes transferred in this event (aggregated per entity). |
-| `details` | `EventDetailsUnion` | Type-specific discriminated payload (`models/details/`). |
-| `metadata` | `Metadata` | Provenance (`is_simulated`, `generator`, `inferred`). |
+| `details` | `EventDetailsUnion` | Type-specific discriminated payload (`models/details/`). Optional external measurements remain `null` if omitted. |
+| `metadata` | `Metadata` | Provenance (`is_simulated`, `generator`, `inferred`, `provenance`). |
 
 ---
 
-## 3. Hosts, Tasks, Entities & Relationships
+## 3. Data Provenance Model
 
-+-------------------+ runs_on +--------------------+
-| Entity: AGENT | -----------------------> | HostEndpoint |
-| (p4_c2) | | role: target|pivot |
-+-------------------+ +--------------------+
-| | | |
-| | +--- spawned (parent_id) ---+ | network_flow
-| | | | (protocol, port, bytes)
-v v v v
-+--------------+ +----------------+ +--------------------+ +---------------------+
-| Entity: TASK | | Entity: SESSION| | Entity: TRANSFER | | DestinationEndpoint |
-| (p4_c2) | | (p5_shell) | | (p6_exfil) | | c2_server / |
-+--------------+ +----------------+ +--------------------+ | operator_listener / |
-| exfil_receiver |
-+---------------------+
+Provenance is resolved by `models.base.resolve_event_provenance(...)` and propagated across events, `EntityState`, `AlertRecord`, MITRE matrix, topology, analytics, run comparisons, and exported reports:
 
-- **Hosts (`HostEndpoint`):** Identified by `host_id` + `ip`/`hostname`. `role` is `target` or `pivot` (auto-detected in `zeek_adapter.py` when a host appears as both `id.resp_h` and `id.orig_h`, or explicitly flagged via C2 payload).
-- **Tasks / Sessions / Transfers (`Correlation`):**
-  - `agent`: Root C2 implant (`parent_id == None`).
-  - `task`: Command/discovery unit executed by an agent (`parent_id == agent_id`).
-  - `session`: Interactive shell (`p5_shell`); when triggered via C2, `parent_id == agent_id`.
-  - `transfer`: Covert data exfiltration (`p6_exfil`); when triggered via C2, `parent_id == agent_id`.
+| Provenance | Condition | Meaning & Limitation |
+|---|---|---|
+| `simulated` | `metadata.is_simulated == True` | Generated by C2 synthetic scenarios or explicitly marked simulated (including `samples/c2_relay_sample.json`). **Never** promoted to external/real. |
+| `verified_external` | `is_simulated == False` and `metadata.generator` is listed in `P7_TRUSTED_C2_SOURCES` | Generator/C2 server ID matched the configured allowlist. **Limitation:** `P7_TRUSTED_C2_SOURCES` checks the caller-supplied `generator`/`c2_server_id` string (alongside `X-API-Key` if enabled); it does **not** perform cryptographic mTLS or HMAC signature verification. |
+| `unverified_external` | `is_simulated == False` and `metadata.generator` is not in `P7_TRUSTED_C2_SOURCES` | Received from an external caller whose source identity is not verified. |
 
 ---
 
-## 4. Timeline & Lifecycle State Machine
+## 4. Independent Entity Lifecycles & Correlation
 
-1. **Initiation (`pending` / `running`):** Sets `timeout_sec` and records `last_received_at`.
-2. **Progress (`running`):** Updates `last_received_at`, accumulates `bytes_transferred_delta`, and inherits `timeout_sec` if omitted.
-3. **Watchdog Stall (`stalled` — `p7_analytics`, `inferred=True`):**
-   - Triggered when `(now - last_received_at) >= timeout_sec` (`beacon_missed`, `task_stalled`, `session_stalled`, `transfer_stalled`).
-   - Exception: Unestablished `session` (`connection_requested` only) transitions directly to `timeout_expired` (`handshake_timeout`, `grace_period_sec = 0`).
-4. **Recovery (`stalled -> running`):** Any fresh `running` telemetry before `grace_period` expires clears `is_stalled` and resolves the active alert.
-5. **Terminal States (`completed` / `failed` / `timeout`):** Immutable once reached (`is_terminal = True`). Late events still append to `history_event_ids` for forensic timeline reconstruction without rolling back terminal state.
+- **Agent (`p4_c2`, `parent_id == None`):**
+  - `agent_registered` / `beacon_checkin` → `ACTIVE` (`running`)
+  - `beacon_missed` (Watchdog) → `STALLED` (`stalled`)
+  - Fresh valid `beacon_checkin` before grace expiry → `ACTIVE` (`running`; `RECOVERED` transition resolves the active stall alert)
+  - `timeout_expired` (Watchdog grace expiry) → `TIMED_OUT` (`timeout`, terminal)
+  - `agent_stopped` (synthetic/optional explicit stop) → `STOPPED / COMPLETED` (`completed`, terminal; stops Watchdog)
+  - `agent_failed` (synthetic/optional explicit fatal error) → `FAILED` (`failed`, terminal; critical alert)
+- **Task (`p4_c2`, `parent_id == agent_id`):**
+  - `task_started` / `task_progress` → `running`
+  - `task_completed` → `completed` (terminal for Task only; **does not** stop parent Agent)
+  - `task_failed` → `failed` (terminal for Task only + critical `task_failed` alert; **does not** fail parent Agent)
+- **Session (`p5_shell`, `parent_id == agent_id`):**
+  - `connection_requested` (`pending`) → `connection_established` (`running`) → `session_activity` (`running`) → `session_closed` (`completed`) / `connection_failed` (`failed`).
+  - Unestablished session timeout → `timeout_expired` (`handshake_timeout`). Stalling or closing a Session **does not** stop or fail the parent Agent.
+- **Transfer (`p6_exfil`, `parent_id == agent_id`):**
+  - `transfer_started` → `transfer_progress` → `transfer_completed` (`completed`) / `transfer_failed` (`failed`).
+  - Stalling or completing a Transfer **does not** stop or fail the parent Agent.
+
+---
+
+## 5. Recovery, Stale Events & Terminal Incarnation Policy
+
+1. **Strict Recovery (`ACTIVE -> STALLED -> ACTIVE`):**
+   - Only entity-appropriate recovery events can transition `STALLED -> ACTIVE`:
+     - Agent: `beacon_checkin` only
+     - Task: `task_progress` or `task_started`
+     - Session: `session_activity` or `connection_established`
+     - Transfer: `transfer_progress`
+2. **Stale / Out-of-Order Events:**
+   - Source timestamps (`event.ts`) and server receipt times (`received_at`) are stored separately.
+   - If `sequence_number <= state.last_sequence_number` (when both are present) or `event.ts < state.last_seen_ts`, the event is classified as stale: it is appended to `history_event_ids` for forensic audit, but **never** recovers a stalled entity, resets `last_received_at`, or moves `current_status` backward.
+3. **Behavior After `timeout_expired` (Terminal Immutability & Incarnation Policy):**
+   - A timed-out lifecycle instance is terminal (`is_terminal = True`) and immutable. Late beacons are recorded in `history_event_ids` without reviving the old instance or modifying its `TIMED_OUT` alert.
+   - If an upstream C2 server re-registers an Agent after terminal timeout/stop **with a new `correlation.incarnation_id`**, `LifecycleTracker` creates a distinct lifecycle instance (`entity_id@incarnation_id`), preserving the old terminal instance and its alerts intact. Without a distinct `incarnation_id`, re-registration does not revive the terminal instance.
+4. **Alert Lifecycle (`ACTIVE`, `RESOLVED`, `TIMED_OUT`, `FAILED`):**
+   - Duplicate active alerts for the same `(campaign_id, run_id, entity_id)` are suppressed.
+   - Recovery resolves only the active alert for that entity (`is_recovered=True`, `recovered_at=event.ts`).
+   - Grace-period expiration transitions the active stall alert to `timed_out` (`severity="critical"`, `timeout_at=event.ts`).
+   - `task_failed` / `agent_failed` records a single `failed` (`severity="critical"`) alert.

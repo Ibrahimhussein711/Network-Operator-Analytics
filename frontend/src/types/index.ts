@@ -2,6 +2,52 @@ export type EventSource = 'p4_c2' | 'p5_shell' | 'p6_exfil' | 'p7_analytics';
 export type EventStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'stalled' | 'pending';
 export type EntityType = 'agent' | 'task' | 'session' | 'transfer';
 export type Severity = 'warning' | 'critical' | 'info';
+export type ProvenanceType = 'simulated' | 'verified_external' | 'unverified_external';
+
+export interface ProvenanceSummary {
+  simulated?: number;
+  verified_external?: number;
+  unverified_external?: number;
+}
+
+export interface C2ModeResponse {
+  synthetic_mode: boolean;
+  mode: 'synthetic' | 'live';
+  environment: string;
+  trusted_sources_count: number;
+  trusted_sources_configured: boolean;
+  c2_ingest_endpoint: string;
+}
+
+export interface C2ScenarioItem {
+  scenario_id: string;
+  name: string;
+  description: string;
+  expected_outcome: string;
+  triggers_watchdog: boolean;
+}
+
+export interface C2ScenariosResponse {
+  synthetic_mode: boolean;
+  scenarios: C2ScenarioItem[];
+}
+
+export interface C2ScenarioRunResponse {
+  status: string;
+  scenario_id: string;
+  scenario_name: string;
+  campaign_id: string;
+  run_id: string;
+  path?: 'recovery' | 'timeout' | null;
+  is_simulated: boolean;
+  provenance: ProvenanceType;
+  triggers_watchdog: boolean;
+  watchdog_events_emitted?: number;
+  total_submitted: number;
+  accepted_count: number;
+  deduplicated_count: number;
+  failed_count: number;
+}
 
 export interface HostInfo {
   host_id: string;
@@ -53,6 +99,7 @@ export interface CommonEventEnvelope {
     is_simulated: boolean;
     generator: string;
     inferred: boolean;
+    provenance?: ProvenanceType | null;
   };
 }
 
@@ -72,6 +119,8 @@ export interface EntitySummary {
   last_received_at: string;
   bytes_transferred_total: number;
   event_count: number;
+  is_simulated?: boolean;
+  provenance?: ProvenanceType;
 }
 
 export interface AnalyticsOverviewResponse {
@@ -90,6 +139,7 @@ export interface AnalyticsOverviewResponse {
   };
   stalled_count: number;
   timeout_count: number;
+  provenance_summary?: ProvenanceSummary;
 }
 
 export interface AlertItem {
@@ -109,6 +159,8 @@ export interface AlertItem {
   is_timeout: boolean;
   timeout_at?: string | null;
   message: string;
+  is_simulated?: boolean;
+  provenance?: ProvenanceType;
 }
 
 export interface AlertsResponse {
@@ -134,6 +186,7 @@ export interface CampaignReportResponse {
   bytes_transferred_total: number;
   stalled_incidents: number;
   timeout_failures: number;
+  provenance_summary?: ProvenanceSummary;
   entities: EntitySummary[];
 }
 
@@ -162,6 +215,7 @@ export interface RunMetrics {
   total_alerts: number;
   bytes_transferred: number;
   duration_sec?: number | null;
+  provenance_summary?: ProvenanceSummary;
 }
 
 export interface RunComparisonResponse {
@@ -179,6 +233,8 @@ export interface RunComparisonResponse {
     new_techniques_in_run_b: string[];
   };
   generated_at: string;
+  provenance_compatible?: boolean;
+  provenance_note?: string;
 }
 
 export interface MitreTechniqueEntry {

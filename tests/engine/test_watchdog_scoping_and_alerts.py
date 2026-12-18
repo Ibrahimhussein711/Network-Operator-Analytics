@@ -18,10 +18,44 @@ from api.dependencies import (
     get_watchdog_engine,
     reset_event_repository,
 )
+from adapters.c2_adapter import c2_payload_to_events
 from engine.clock import VirtualClock
 from engine.tracker import LifecycleTracker
 from engine.watchdog import WatchdogEngine
-from synthetic.p4_generator import P4C2Generator
+
+
+def _c2_agent_reg(campaign_id: str, run_id: str, agent_id: str, timeout_sec: int = 5) -> dict:
+    return c2_payload_to_events(
+        {
+            "kind": "agent_registered",
+            "campaign_id": campaign_id,
+            "run_id": run_id,
+            "agent_id": agent_id,
+            "host_id": f"host-{agent_id}",
+            "host_ip": "10.0.10.15",
+            "c2_ip": "198.51.100.10",
+            "timeout_sec": timeout_sec,
+            "is_simulated": True,
+        },
+        is_simulated=True,
+    )[0].model_dump(mode="json")
+
+
+def _c2_beacon(campaign_id: str, run_id: str, agent_id: str, timeout_sec: int = 5) -> dict:
+    return c2_payload_to_events(
+        {
+            "kind": "beacon_checkin",
+            "campaign_id": campaign_id,
+            "run_id": run_id,
+            "agent_id": agent_id,
+            "host_id": f"host-{agent_id}",
+            "host_ip": "10.0.10.15",
+            "c2_ip": "198.51.100.10",
+            "timeout_sec": timeout_sec,
+            "is_simulated": True,
+        },
+        is_simulated=True,
+    )[0].model_dump(mode="json")
 
 
 @pytest.fixture
@@ -58,13 +92,9 @@ def test_watchdog_campaign_and_run_scoping(setup_isolated_app):
     app, client, repo, tracker, engine, clock = setup_isolated_app
 
     # Create entities in two separate campaigns
-    gen_c1_r1 = P4C2Generator(campaign_id="campaign-A", run_id="run-1")
-    gen_c1_r2 = P4C2Generator(campaign_id="campaign-A", run_id="run-2")
-    gen_c2_r1 = P4C2Generator(campaign_id="campaign-B", run_id="run-1")
-
-    ev_a1 = gen_c1_r1.register_agent(agent_id="agent-a1", timeout_sec=5)
-    ev_a2 = gen_c1_r2.register_agent(agent_id="agent-a2", timeout_sec=5)
-    ev_b1 = gen_c2_r1.register_agent(agent_id="agent-b1", timeout_sec=5)
+    ev_a1 = _c2_agent_reg(campaign_id="campaign-A", run_id="run-1", agent_id="agent-a1", timeout_sec=5)
+    ev_a2 = _c2_agent_reg(campaign_id="campaign-A", run_id="run-2", agent_id="agent-a2", timeout_sec=5)
+    ev_b1 = _c2_agent_reg(campaign_id="campaign-B", run_id="run-1", agent_id="agent-b1", timeout_sec=5)
 
     client.post("/api/v1/events", json=ev_a1)
     client.post("/api/v1/events", json=ev_a2)
@@ -107,8 +137,7 @@ def test_alert_lifecycle_active_resolved_historical(setup_isolated_app):
     """Verifies that alerts correctly transition from active -> resolved, or active -> timed_out."""
     app, client, repo, tracker, engine, clock = setup_isolated_app
 
-    gen = P4C2Generator(campaign_id="campaign-alert", run_id="run-01")
-    reg = gen.register_agent(agent_id="agent-alert-01", timeout_sec=5)
+    reg = _c2_agent_reg(campaign_id="campaign-alert", run_id="run-01", agent_id="agent-alert-01", timeout_sec=5)
     client.post("/api/v1/events", json=reg)
 
     # Advance to stall
@@ -126,7 +155,7 @@ def test_alert_lifecycle_active_resolved_historical(setup_isolated_app):
     assert data["active"][0]["severity"] == "warning"
 
     # Now agent sends check-in before grace period expires -> RECOVERY
-    checkin = gen.beacon_checkin(agent_id="agent-alert-01", timeout_sec=5)
+    checkin = _c2_beacon(campaign_id="campaign-alert", run_id="run-01", agent_id="agent-alert-01", timeout_sec=5)
     client.post("/api/v1/events", json=checkin)
 
     # Alert should now be resolved!
@@ -162,8 +191,7 @@ def test_watchdog_concurrency_and_deduplication(setup_isolated_app):
     """Verifies that concurrent watchdog triggers do not duplicate P7 events."""
     app, client, repo, tracker, engine, clock = setup_isolated_app
 
-    gen = P4C2Generator(campaign_id="campaign-concur", run_id="run-01")
-    reg = gen.register_agent(agent_id="agent-concur-01", timeout_sec=5)
+    reg = _c2_agent_reg(campaign_id="campaign-concur", run_id="run-01", agent_id="agent-concur-01", timeout_sec=5)
     client.post("/api/v1/events", json=reg)
 
     clock.advance(6)

@@ -11,6 +11,19 @@ export const EntitiesPage: React.FC<EntitiesPageProps> = ({ entities }) => {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
 
+  const formatEntityLabel = (e: EntitySummary): string => {
+    if (e.current_status === 'running') return 'ACTIVE';
+    if (e.current_status === 'stalled') return 'STALLED';
+    if (e.current_status === 'timeout') return 'TIMED_OUT';
+    if (e.current_status === 'failed') return 'FAILED';
+    if (e.current_status === 'completed') {
+      if (e.entity_type === 'agent') return 'STOPPED / SUCCESS';
+      if (e.entity_type === 'session') return 'CLOSED';
+      return 'COMPLETED';
+    }
+    return e.current_status.toUpperCase();
+  };
+
   const filteredEntities = entities.filter((e) => {
     if (typeFilter !== 'ALL' && e.entity_type !== typeFilter) return false;
     if (statusFilter !== 'ALL' && e.current_status !== statusFilter) return false;
@@ -161,7 +174,7 @@ export const EntitiesPage: React.FC<EntitiesPageProps> = ({ entities }) => {
                     {e.campaign_id} / {e.run_id}
                   </td>
                   <td>
-                    <span className={`badge badge-status-${e.current_status}`}>{e.current_status}</span>
+                    <span className={`badge badge-status-${e.current_status}`}>{formatEntityLabel(e)}</span>
                   </td>
                   <td style={{ fontSize: '12px' }}>
                     {e.timeout_sec !== null ? `${e.timeout_sec}s` : '—'}

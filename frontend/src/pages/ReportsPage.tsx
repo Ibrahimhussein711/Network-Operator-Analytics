@@ -63,16 +63,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const hostAndDestNodes =
     topology?.nodes.filter((n) => n.node_type === 'host' || n.node_type === 'destination') || [];
 
-  const realCount = topology?.summary.real_telemetry_events ?? 0;
-  const simCount = topology?.summary.simulated_events ?? 0;
+  const provSummary = report?.provenance_summary ?? {};
+  const verifiedCount = provSummary.verified_external ?? 0;
+  const unverifiedCount = provSummary.unverified_external ?? 0;
+  const simCount = provSummary.simulated ?? topology?.summary.simulated_events ?? 0;
 
   const exportJSON = () => {
     if (!report) return;
     const bundle = {
       ...report,
       telemetry_provenance: {
-        real_telemetry_events: realCount,
-        simulated_events: simCount,
+        simulated: simCount,
+        verified_external: verifiedCount,
+        unverified_external: unverifiedCount,
       },
       mitre_matrix: mitre,
       attack_topology: topology,
@@ -98,6 +101,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       'timeout_sec',
       'bytes_transferred_total',
       'event_count',
+      'provenance',
     ];
     const rows = report.entities.map((e) => [
       e.entity_id,
@@ -109,6 +113,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       e.timeout_sec ?? '',
       e.bytes_transferred_total,
       e.event_count,
+      e.provenance || (e.is_simulated === false ? 'unverified_external' : 'simulated'),
     ]);
     const csvText = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
@@ -129,7 +134,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       `- **Campaign ID:** \`${report.campaign_id}\``,
       `- **Generated At:** ${new Date(report.generated_at).toISOString()}`,
       `- **Runs Included:** ${report.runs.join(', ') || 'None'}`,
-      `- **Telemetry Provenance:** ${realCount} Real (Non-Simulated) Events / ${simCount} Simulated or Watchdog Events`,
+      `- **Telemetry Provenance:** ${simCount} Simulated | ${verifiedCount} Verified External | ${unverifiedCount} Unverified External`,
       ``,
       `## Executive Summary`,
       ``,
@@ -143,7 +148,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       `| Exfil Transfers (P6) | ${report.total_transfers} |`,
       `| Exfiltrated Payload Bytes | ${report.bytes_transferred_total.toLocaleString()} B |`,
       `| Watchdog Stalls | ${report.stalled_incidents} |`,
-      `| Terminal Timeouts | ${report.timeout_failures} |`,
+      `| Explicit Failures (Task/Agent) | ${report.entities.filter((e) => e.current_status === 'failed').length} |`,
+      `| Terminal Timeouts (TIMED_OUT) | ${report.timeout_failures} |`,
+      `| Completed / Stopped | ${report.entities.filter((e) => e.current_status === 'completed').length} |`,
       `| Lab Hosts Reached | ${topology?.summary.total_hosts ?? 0} |`,
       `| Pivot Hosts | ${topology?.summary.pivot_hosts.join(', ') || 'None'} |`,
       ``,
@@ -181,11 +188,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
 
     lines.push(``, `## Entity Final Lifecycles`, ``);
-    lines.push(`| Entity ID | Type | Parent ID | Run | Status | Bytes | Events |`);
-    lines.push(`| --- | --- | --- | --- | --- | ---: | ---: |`);
+    lines.push(`| Entity ID | Type | Parent ID | Run | Status | Provenance | Bytes | Events |`);
+    lines.push(`| --- | --- | --- | --- | --- | --- | ---: | ---: |`);
     report.entities.forEach((e) => {
+      const prov = e.provenance || (e.is_simulated === false ? 'unverified_external' : 'simulated');
       lines.push(
-        `| \`${e.entity_id}\` | ${e.entity_type} | ${e.parent_id || '—'} | ${e.run_id} | ${e.current_status} | ${e.bytes_transferred_total.toLocaleString()} B | ${e.event_count} |`
+        `| \`${e.entity_id}\` | ${e.entity_type} | ${e.parent_id || '—'} | ${e.run_id} | ${e.current_status} | ${prov} | ${e.bytes_transferred_total.toLocaleString()} B | ${e.event_count} |`
       );
     });
 
@@ -348,12 +356,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <span className="font-mono">{report.runs.join(', ') || 'None'}</span>
               </div>
               <div>
-                <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>TELEMETRY ORIGIN: </span>
+                <span style={{ color: 'var(--text-dim)', fontWeight: 600 }}>TELEMETRY PROVENANCE: </span>
+                <span className="font-mono" style={{ color: '#fbbf24', fontWeight: 700 }}>
+                  {simCount} Simulated
+                </span>
                 <span className="font-mono" style={{ color: '#34d399', fontWeight: 700 }}>
-                  {realCount} Real
+                  {' '}| {verifiedCount} Verified Ext
                 </span>
                 <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
-                  {' '}/ {simCount} Sim
+                  {' '}| {unverifiedCount} Unverified Ext
                 </span>
               </div>
             </div>

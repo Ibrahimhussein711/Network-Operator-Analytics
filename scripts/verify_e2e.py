@@ -1,11 +1,12 @@
 """
-End-to-End Verification and Demonstration Script for Project 07 Red Analytics.
-Executes all 17 end-to-end acceptance checks locally against the running application.
+End-to-End Verification and Demonstration Script for Project 07 Red Analytics (C2-First).
+Executes all 12 end-to-end acceptance checks locally against the running application.
 """
 
 import copy
 from pathlib import Path
 import sys
+import time
 from uuid import uuid4
 
 # Ensure project root is on sys.path
@@ -15,16 +16,14 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from fastapi.testclient import TestClient
 
+from adapters.c2_adapter import c2_payload_to_events
 from api.app import create_app
 from api.dependencies import reset_event_repository
-from synthetic.p4_generator import P4C2Generator
-from synthetic.p5_generator import P5ShellGenerator
-from synthetic.p6_generator import P6ExfilGenerator
 
 
 def run_e2e_verification():
     print("=" * 70)
-    print(" PROJECT 07: RED - NETWORK OPERATOR ANALYTICS")
+    print(" PROJECT 07: RED - NETWORK OPERATOR ANALYTICS (C2-FIRST)")
     print(" FULL END-TO-END DEMONSTRATION & INTEGRATION VERIFICATION")
     print("=" * 70)
 
@@ -51,74 +50,156 @@ def run_e2e_verification():
     assert res_dash.status_code == 200
     print("  --> PASSED: Web Dashboard loaded successfully.")
 
-    # 3. Synthetic Event Ingestion (P4, P5, P6)
-    campaign = f"demo-e2e-{uuid4().hex[:6]}"
+    # 3. C2 Synthetic Ingestion (P4, C2-relayed P5 Shell, C2-relayed P6 Exfil)
+    campaign = f"c2-e2e-{uuid4().hex[:6]}"
     run_id = "run-01"
-    p4 = P4C2Generator(campaign_id=campaign, run_id=run_id)
-    p5 = P5ShellGenerator(campaign_id=campaign, run_id=run_id)
-    p6 = P6ExfilGenerator(campaign_id=campaign, run_id=run_id)
+    agent_id = f"c2-agent-e2e-{uuid4().hex[:6]}"
+    session_id = f"c2-sess-e2e-{uuid4().hex[:6]}"
+    transfer_id = f"c2-xfer-e2e-{uuid4().hex[:6]}"
 
-    agent_id = f"agent-e2e-{uuid4().hex[:6]}"
-    session_id = f"sess-e2e-{uuid4().hex[:6]}"
-    task_id = f"task-e2e-{uuid4().hex[:6]}"
-    transfer_id = f"xfer-e2e-{uuid4().hex[:6]}"
+    print("\n[Step 4] Ingesting P4 C2 Events via /api/v1/c2/ingest (agent_registered, beacon_checkin)...")
+    ev_reg = {
+        "event_id": str(uuid4()),
+        "kind": "agent_registered",
+        "campaign_id": campaign,
+        "run_id": run_id,
+        "c2_server_id": "p4-c2-e2e",
+        "agent_id": agent_id,
+        "host_id": "e2e-wkstn-01",
+        "host_ip": "10.30.10.15",
+        "c2_ip": "198.51.100.10",
+        "c2_port": 443,
+        "timeout_sec": 30,
+        "is_simulated": True,
+    }
+    res = client.post("/api/v1/c2/ingest", json=ev_reg)
+    assert res.status_code == 200 and res.json()["accepted_count"] == 1, f"Agent registration failed: {res.text}"
+    print(f"  --> PASSED: P4 Agent registered (event_id={ev_reg['event_id']})")
 
-    print("\n[Step 4] Ingesting Synthetic P4 C2 Events (agent_registered, beacon_checkin)...")
-    ev_reg = p4.register_agent(agent_id=agent_id, timeout_sec=30)
-    res = client.post("/api/v1/events", json=ev_reg)
-    assert res.status_code == 201, f"Agent registration failed: {res.text}"
-    print(f"  --> PASSED: P4 Agent registered (event_id={res.json()['event_id']})")
+    ev_checkin_raw = {
+        "event_id": str(uuid4()),
+        "kind": "beacon_checkin",
+        "campaign_id": campaign,
+        "run_id": run_id,
+        "ts": "2026-12-18T08:00:00Z",
+        "c2_server_id": "p4-c2-e2e",
+        "agent_id": agent_id,
+        "host_id": "e2e-wkstn-01",
+        "host_ip": "10.30.10.15",
+        "c2_ip": "198.51.100.10",
+        "c2_port": 443,
+        "beacon_counter": 1,
+        "is_simulated": True,
+    }
+    res = client.post("/api/v1/c2/ingest", json=ev_checkin_raw)
+    assert res.status_code == 200 and res.json()["accepted_count"] == 1
+    print("  --> PASSED: P4 Beacon check-in ingested via C2 interface.")
 
-    ev_checkin = p4.beacon_checkin(agent_id=agent_id, counter=1)
-    res = client.post("/api/v1/events", json=ev_checkin)
-    assert res.status_code == 201
-    print("  --> PASSED: P4 Beacon check-in ingested.")
-
-    print("\n[Step 5] Ingesting Synthetic P5 Interactive Shell Events...")
-    ev_sh_req = p5.request_connection(session_id=session_id, parent_id=agent_id, timeout_sec=20)
-    res = client.post("/api/v1/events", json=ev_sh_req)
-    assert res.status_code == 201
-
-    ev_sh_est = p5.establish_connection(session_id=session_id, parent_id=agent_id, timeout_sec=40)
-    res = client.post("/api/v1/events", json=ev_sh_est)
-    assert res.status_code == 201
-
-    ev_sh_act = p5.record_activity(session_id=session_id, command_count=1, parent_id=agent_id, bytes_delta=512)
-    res = client.post("/api/v1/events", json=ev_sh_act)
-    assert res.status_code == 201
+    print("\n[Step 5] Ingesting C2-Relayed P5 Interactive Shell Events...")
+    shell_batch = {
+        "is_simulated": True,
+        "events": [
+            {
+                "kind": "shell_requested",
+                "campaign_id": campaign,
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "host_id": "e2e-wkstn-01",
+                "host_ip": "10.30.10.15",
+                "c2_ip": "198.51.100.20",
+                "c2_port": 4444,
+                "protocol": "tcp",
+                "timeout_sec": 20,
+            },
+            {
+                "kind": "shell_established",
+                "campaign_id": campaign,
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "host_id": "e2e-wkstn-01",
+                "host_ip": "10.30.10.15",
+                "c2_ip": "198.51.100.20",
+                "c2_port": 4444,
+                "protocol": "tcp",
+                "timeout_sec": 40,
+            },
+            {
+                "kind": "shell_activity",
+                "campaign_id": campaign,
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "session_id": session_id,
+                "host_id": "e2e-wkstn-01",
+                "host_ip": "10.30.10.15",
+                "c2_ip": "198.51.100.20",
+                "c2_port": 4444,
+                "protocol": "tcp",
+                "bytes_transferred_delta": 512,
+            },
+        ],
+    }
+    res = client.post("/api/v1/c2/ingest", json=shell_batch)
+    assert res.status_code == 200 and res.json()["accepted_count"] == 3
     print("  --> PASSED: P5 Shell requested, established, and activity recorded.")
 
-    print("\n[Step 6] Ingesting Synthetic P6 Covert Exfiltration Events...")
-    ev_xfer_start = p6.start_transfer(transfer_id=transfer_id, total_size=4000, chunk_size=2000, parent_id=agent_id, timeout_sec=30)
-    res = client.post("/api/v1/events", json=ev_xfer_start)
-    assert res.status_code == 201
-
-    ev_xfer_prog = p6.progress_transfer(
-        transfer_id=transfer_id,
-        chunk_index=0,
-        chunks_total=2,
-        bytes_transferred_total=2000,
-        total_size=4000,
-        bytes_delta=2000,
-        parent_id=agent_id,
-    )
-    res = client.post("/api/v1/events", json=ev_xfer_prog)
-    assert res.status_code == 201
+    print("\n[Step 6] Ingesting C2-Relayed P6 Covert Exfiltration Events...")
+    exfil_batch = {
+        "is_simulated": True,
+        "events": [
+            {
+                "kind": "exfil_started",
+                "campaign_id": campaign,
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "transfer_id": transfer_id,
+                "host_id": "e2e-wkstn-01",
+                "host_ip": "10.30.10.15",
+                "c2_ip": "198.51.100.30",
+                "c2_port": 53,
+                "protocol": "dns",
+                "total_size_bytes": 4000,
+                "chunk_size_bytes": 2000,
+                "timeout_sec": 30,
+            },
+            {
+                "kind": "exfil_progress",
+                "campaign_id": campaign,
+                "run_id": run_id,
+                "agent_id": agent_id,
+                "transfer_id": transfer_id,
+                "host_id": "e2e-wkstn-01",
+                "host_ip": "10.30.10.15",
+                "c2_ip": "198.51.100.30",
+                "c2_port": 53,
+                "protocol": "dns",
+                "chunk_index": 0,
+                "chunks_total": 2,
+                "bytes_transferred_total": 2000,
+                "total_size_bytes": 4000,
+                "bytes_transferred_delta": 2000,
+            },
+        ],
+    }
+    res = client.post("/api/v1/c2/ingest", json=exfil_batch)
+    assert res.status_code == 200 and res.json()["accepted_count"] == 2
     print("  --> PASSED: P6 Covert DNS Exfiltration started and progressed.")
 
-    # 4. Idempotency & Conflict Tests
+    # 4. Idempotency & Conflict Tests using canonical envelope
+    canonical_checkin = c2_payload_to_events(ev_checkin_raw, is_simulated=True)[0].model_dump(mode="json")
     print("\n[Step 7] Testing Idempotent Duplicate Submission...")
-    res_dup = client.post("/api/v1/events", json=ev_checkin)
+    res_dup = client.post("/api/v1/events", json=canonical_checkin)
     assert res_dup.status_code == 200
     assert res_dup.json()["status"] == "deduplicated"
-    print(f"  --> PASSED: Duplicate event handled idempotently (HTTP 200 deduplicated).")
+    print("  --> PASSED: Duplicate event handled idempotently (HTTP 200 deduplicated).")
 
     print("\n[Step 8] Testing Payload Conflict Detection (same event_id, different payload)...")
-    conflicting_ev = copy.deepcopy(ev_checkin)
+    conflicting_ev = copy.deepcopy(canonical_checkin)
     conflicting_ev["details"]["beacon_counter"] = 999
     res_conf = client.post("/api/v1/events", json=conflicting_ev)
     assert res_conf.status_code == 409
-    print(f"  --> PASSED: Payload conflict rejected with HTTP 409 Conflict.")
+    print("  --> PASSED: Payload conflict rejected with HTTP 409 Conflict.")
 
     print("\n[Step 9] Testing External P7 Submission Rejection...")
     p7_payload = {
@@ -134,23 +215,22 @@ def run_e2e_verification():
         "technique": {"id": "c2", "internal_name": "c2"},
         "correlation": {"entity_id": "agent-1", "entity_type": "agent", "parent_id": None},
         "details": {"trigger_condition": "beacon_heartbeat_timeout", "last_event_id": str(uuid4()), "elapsed_sec": 15.0, "threshold_sec": 10.0, "recovery_permitted": True},
-        "metadata": {"is_simulated": True, "generator": "test", "inferred": True}
+        "metadata": {"is_simulated": True, "generator": "test", "inferred": True},
     }
     res_p7 = client.post("/api/v1/events", json=p7_payload)
     assert res_p7.status_code == 422
-    print(f"  --> PASSED: External P7 event rejected with HTTP 422.")
+    print("  --> PASSED: External P7 event rejected with HTTP 422.")
 
-    # 5. Stalled Watchdog & Analytics
-    print("\n[Step 10] Testing Watchdog Evaluation & P7 Analytics Generation...")
-    # Inject an agent with 1s timeout to force stall after 1.1s
-    ev_short = p4.register_agent(agent_id=f"agent-fast-stall-{uuid4().hex[:6]}", timeout_sec=1)
-    res_short = client.post("/api/v1/events", json=ev_short)
-    assert res_short.status_code == 201
-
-    import time
+    # 5. Stalled Watchdog & Analytics via C2 Scenario 5
+    print("\n[Step 10] Testing Watchdog Evaluation via C2 Scenario 5 (beacon_lost_agent_stall)...")
+    res_sc = client.post(
+        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
+        params={"campaign_id": campaign, "run_id": run_id, "seed": 42},
+    )
+    assert res_sc.status_code == 200
     time.sleep(1.1)
 
-    res_wd = client.post("/api/v1/watchdogs/trigger")
+    res_wd = client.post("/api/v1/watchdogs/trigger", params={"campaign_id": campaign, "run_id": run_id})
     assert res_wd.status_code == 200
     p7_events = res_wd.json()
     assert len(p7_events) >= 1
@@ -169,13 +249,9 @@ def run_e2e_verification():
     res_rep = client.get(f"/api/v1/analytics/campaigns/{campaign}/report")
     assert res_rep.status_code == 200
     rep = res_rep.json()
+    assert rep["provenance_summary"]["simulated"] > 0
     print(f"  --> Total Events: {rep['total_events']}")
-    print(f"  --> Total Agents: {rep['total_agents']}")
-    print(f"  --> Total Tasks: {rep['total_tasks']}")
-    print(f"  --> Total Sessions: {rep['total_sessions']}")
-    print(f"  --> Total Transfers: {rep['total_transfers']}")
-    print(f"  --> Total Exfiltrated Bytes: {rep['bytes_transferred_total']}")
-    print(f"  --> Stalls Detected: {rep['stalled_incidents']}")
+    print(f"  --> Provenance: {rep['provenance_summary']}")
     print("  --> PASSED: Executive Campaign Report generated successfully.")
 
     print("\n" + "=" * 70)

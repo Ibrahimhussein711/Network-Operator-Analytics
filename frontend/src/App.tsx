@@ -1,11 +1,13 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Sidebar, PageId } from './components/Sidebar';
-import { Header } from './components/Header';
+import { Header, WsConnectionStatus } from './components/Header';
 import { EventModal } from './components/EventModal';
 import { OverviewPage } from './pages/OverviewPage';
-import { CampaignsPage } from './pages/CampaignsPage';
+import { C2OperationsPage } from './pages/C2OperationsPage';
 import { EventsPage } from './pages/EventsPage';
 import { EntitiesPage } from './pages/EntitiesPage';
+import { TopologyPage } from './pages/TopologyPage';
+import { MitrePage } from './pages/MitrePage';
 import { AlertsPage } from './pages/AlertsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { ReportsPage } from './pages/ReportsPage';
@@ -13,6 +15,7 @@ import { api } from './services/api';
 import {
   AlertsResponse,
   AnalyticsOverviewResponse,
+  C2ModeResponse,
   CommonEventEnvelope,
   EntitySummary,
 } from './types';
@@ -20,9 +23,10 @@ import {
 export const App: React.FC = () => {
   const [currentPage, setCurrentPage] = useState<PageId>('overview');
 
-  // Health
+  // Health & Mode
   const [isLive, setIsLive] = useState(false);
   const [isReady, setIsReady] = useState(false);
+  const [c2Mode, setC2Mode] = useState<C2ModeResponse | null>(null);
 
   // Scopes
   const [campaigns, setCampaigns] = useState<string[]>([]);
@@ -42,7 +46,9 @@ export const App: React.FC = () => {
   // Auto-polling & WebSocket live stream
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
+  const [wsStatus, setWsStatus] = useState<WsConnectionStatus>('disconnected');
   const wsRefreshTimerRef = useRef<number | null>(null);
+  const seenEventIdsRef = useRef<Set<string>>(new Set());
 
   // Fetch campaigns
   const fetchCampaigns = useCallback(async () => {
@@ -69,10 +75,15 @@ export const App: React.FC = () => {
   // Main data polling
   const refreshAllData = useCallback(async () => {
     try {
-      // 1. Health
-      const [liveRes, readyRes] = await Promise.allSettled([api.getLiveness(), api.getReadiness()]);
+      // 1. Health & C2 Mode
+      const [liveRes, readyRes, modeRes] = await Promise.allSettled([
+        api.getLiveness(),
+        api.getReadiness(),
+        api.getC2Mode(),
+      ]);
       setIsLive(liveRes.status === 'fulfilled' && liveRes.value.status === 'live');
       setIsReady(readyRes.status === 'fulfilled' && readyRes.value.status === 'ready');
+      if (modeRes.status === 'fulfilled') setC2Mode(modeRes.value);
 
       // 2. Telemetry
       const [ovRes, evRes, entRes, altRes] = await Promise.allSettled([
@@ -87,7 +98,10 @@ export const App: React.FC = () => {
       ]);
 
       if (ovRes.status === 'fulfilled') setOverview(ovRes.value);
-      if (evRes.status === 'fulfilled') setEvents(evRes.value);
+      if (evRes.status === 'fulfilled') {
+        seenEventIdsRef.current = new Set(evRes.value.map((e) => e.event_id));
+        setEvents(evRes.value);
+      }
       if (entRes.status === 'fulfilled') setEntities(entRes.value);
       if (altRes.status === 'fulfilled') setAlertsData(altRes.value);
 
@@ -114,6 +128,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!autoRefresh) {
       setWsConnected(false);
+      setWsStatus('disconnected');
       return;
     }
 
@@ -124,6 +139,7 @@ export const App: React.FC = () => {
 
     const connect = () => {
       if (cancelled) return;
+      setWsStatus('reconnecting');
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const qs = new URLSearchParams();
       if (selectedCampaign) qs.append('campaign_id', selectedCampaign);
@@ -136,6 +152,7 @@ export const App: React.FC = () => {
       ws.onopen = () => {
         if (cancelled) return;
         setWsConnected(true);
+        setWsStatus('connected');
         pingTimer = window.setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send('ping');
@@ -149,6 +166,10 @@ export const App: React.FC = () => {
           const msg = JSON.parse(evt.data);
           if (msg.kind === 'telemetry_event' && msg.event) {
             const incoming = msg.event as CommonEventEnvelope;
+            if (seenEventIdsRef.current.has(incoming.event_id)) {
+              return;
+            }
+            seenEventIdsRef.current.add(incoming.event_id);
             setEvents((prev) => {
               if (prev.some((e) => e.event_id === incoming.event_id)) {
                 return prev;
@@ -175,6 +196,7 @@ export const App: React.FC = () => {
         }
         if (!cancelled) {
           setWsConnected(false);
+          setWsStatus('reconnecting');
           reconnectTimer = window.setTimeout(connect, 3000);
         }
       };
@@ -189,6 +211,7 @@ export const App: React.FC = () => {
     return () => {
       cancelled = true;
       setWsConnected(false);
+      setWsStatus('disconnected');
       if (pingTimer !== null) window.clearInterval(pingTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (wsRefreshTimerRef.current !== null) {
@@ -200,15 +223,6 @@ export const App: React.FC = () => {
       }
     };
   }, [autoRefresh, selectedCampaign, selectedRun, refreshAllData]);
-
-  // Trigger Demo Scenario
-  const handleTriggerDemo = async (scenario: any) => {
-    const res = await api.injectDemo(scenario, selectedCampaign || undefined, selectedRun || undefined);
-    if (!selectedCampaign) {
-      setSelectedCampaign(res.campaign_id);
-    }
-    await refreshAllData();
-  };
 
   // Trigger Watchdogs
   const handleTriggerWatchdogs = async () => {
@@ -234,7 +248,8 @@ export const App: React.FC = () => {
           onSelectRun={setSelectedRun}
           isLive={isLive}
           isReady={isReady}
-          onTriggerDemo={handleTriggerDemo}
+          wsStatus={wsStatus}
+          c2Mode={c2Mode}
           onTriggerWatchdogs={handleTriggerWatchdogs}
           onRefresh={refreshAllData}
         />
@@ -250,12 +265,21 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentPage === 'campaigns' && (
-            <CampaignsPage
+          {currentPage === 'c2_ops' && (
+            <C2OperationsPage
+              c2Mode={c2Mode}
               campaigns={campaigns}
+              runs={runs}
               selectedCampaign={selectedCampaign}
+              selectedRun={selectedRun}
               onSelectCampaign={setSelectedCampaign}
-              onNavigate={setCurrentPage}
+              onSelectRun={setSelectedRun}
+              overview={overview}
+              events={events}
+              entities={entities}
+              alertsData={alertsData}
+              onSelectEvent={setSelectedEventModal}
+              onRefresh={refreshAllData}
             />
           )}
 
@@ -270,6 +294,20 @@ export const App: React.FC = () => {
           )}
 
           {currentPage === 'entities' && <EntitiesPage entities={entities} />}
+
+          {currentPage === 'topology' && (
+            <TopologyPage
+              selectedCampaign={selectedCampaign}
+              selectedRun={selectedRun}
+            />
+          )}
+
+          {currentPage === 'mitre' && (
+            <MitrePage
+              selectedCampaign={selectedCampaign}
+              selectedRun={selectedRun}
+            />
+          )}
 
           {currentPage === 'alerts' && (
             <AlertsPage alertsData={alertsData} onRefresh={refreshAllData} />

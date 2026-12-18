@@ -8,6 +8,8 @@ from .enums import EntityTypeEnum, SourceEnum, StatusEnum
 from .details import (
     P4AgentRegisteredDetails,
     P4BeaconCheckinDetails,
+    P4AgentStoppedDetails,
+    P4AgentFailedDetails,
     P4TaskStartedDetails,
     P4TaskProgressDetails,
     P4TaskCompletedDetails,
@@ -32,6 +34,8 @@ from .details import (
 EVENT_DETAILS_MAP = {
     "agent_registered": P4AgentRegisteredDetails,
     "beacon_checkin": P4BeaconCheckinDetails,
+    "agent_stopped": P4AgentStoppedDetails,
+    "agent_failed": P4AgentFailedDetails,
     "task_started": P4TaskStartedDetails,
     "task_progress": P4TaskProgressDetails,
     "task_completed": P4TaskCompletedDetails,
@@ -56,6 +60,8 @@ SOURCE_TYPE_MAP = {
     SourceEnum.P4_C2: {
         "agent_registered",
         "beacon_checkin",
+        "agent_stopped",
+        "agent_failed",
         "task_started",
         "task_progress",
         "task_completed",
@@ -86,6 +92,8 @@ SOURCE_TYPE_MAP = {
 TYPE_STATUS_MAP = {
     "agent_registered": StatusEnum.RUNNING,
     "beacon_checkin": StatusEnum.RUNNING,
+    "agent_stopped": StatusEnum.COMPLETED,
+    "agent_failed": StatusEnum.FAILED,
     "task_started": StatusEnum.RUNNING,
     "task_progress": StatusEnum.RUNNING,
     "task_completed": StatusEnum.COMPLETED,
@@ -125,6 +133,8 @@ FORBIDDEN_TIMEOUT_EVENTS = {
 EventDetailsUnion = Union[
     P4AgentRegisteredDetails,
     P4BeaconCheckinDetails,
+    P4AgentStoppedDetails,
+    P4AgentFailedDetails,
     P4TaskStartedDetails,
     P4TaskProgressDetails,
     P4TaskCompletedDetails,
@@ -162,6 +172,8 @@ class CommonEventEnvelope(BaseModel):
     technique: Technique
     correlation: Correlation
     timeout_sec: Optional[int] = Field(None, gt=0)
+    timeout_origin: Optional[Literal["source", "internal_policy"]] = None
+    sequence_number: Optional[int] = Field(None, ge=0)
     bytes_transferred_delta: Optional[int] = Field(None, ge=0)
     details: Union[EventDetailsUnion, Dict[str, Any]]
     metadata: Metadata
@@ -199,7 +211,7 @@ class CommonEventEnvelope(BaseModel):
             raise ValueError(f"P7-derived event type '{self.type}' cannot declare a 'timeout_sec'.")
 
         # 4. Correlation Entity Type and Parent ID Rules
-        if self.type in {"agent_registered", "beacon_checkin", "beacon_missed"}:
+        if self.type in {"agent_registered", "beacon_checkin", "agent_stopped", "agent_failed", "beacon_missed"}:
             if self.correlation.entity_type != EntityTypeEnum.AGENT:
                 raise ValueError(f"Event '{self.type}' requires entity_type 'agent'.")
             if self.correlation.parent_id is not None:

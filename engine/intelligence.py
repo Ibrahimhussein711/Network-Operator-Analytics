@@ -8,6 +8,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from engine.tracker import EntityState
+from models.base import resolve_event_provenance
 from models.envelope import CommonEventEnvelope
 
 _DEFAULT_TACTIC_BY_SOURCE = {
@@ -62,6 +63,8 @@ def build_mitre_matrix(
                 "event_count": 0,
                 "real_events": 0,
                 "simulated_events": 0,
+                "verified_external_events": 0,
+                "unverified_external_events": 0,
             }
 
         bucket = tech_buckets[key]
@@ -69,9 +72,18 @@ def build_mitre_matrix(
         bucket["sources"].add(source)
         bucket["entity_keys"].add((ev.campaign_id, ev.run_id, ev.correlation.entity_id))
         bucket["event_count"] += 1
-        if ev.metadata.is_simulated:
+        prov = resolve_event_provenance(
+            is_simulated=ev.metadata.is_simulated,
+            generator=ev.metadata.generator,
+            explicit_provenance=ev.metadata.provenance,
+        ).value
+        if prov == "simulated":
             bucket["simulated_events"] += 1
+        elif prov == "verified_external":
+            bucket["verified_external_events"] += 1
+            bucket["real_events"] += 1
         else:
+            bucket["unverified_external_events"] += 1
             bucket["real_events"] += 1
 
     tactics_map: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
@@ -93,6 +105,8 @@ def build_mitre_matrix(
             "entity_count": len(b["entity_keys"]),
             "real_events": b["real_events"],
             "simulated_events": b["simulated_events"],
+            "verified_external_events": b["verified_external_events"],
+            "unverified_external_events": b["unverified_external_events"],
             "status_breakdown": dict(sorted(status_counts.items())),
         }
         tactics_map[b["tactic"]].append(entry)
@@ -134,11 +148,22 @@ def build_attack_topology(
 
     real_events = 0
     simulated_events = 0
+    verified_external_events = 0
+    unverified_external_events = 0
 
     for ev in events:
-        if ev.metadata.is_simulated:
+        prov = resolve_event_provenance(
+            is_simulated=ev.metadata.is_simulated,
+            generator=ev.metadata.generator,
+            explicit_provenance=ev.metadata.provenance,
+        ).value
+        if prov == "simulated":
             simulated_events += 1
+        elif prov == "verified_external":
+            verified_external_events += 1
+            real_events += 1
         else:
+            unverified_external_events += 1
             real_events += 1
 
         # 1) Source host node
@@ -265,6 +290,8 @@ def build_attack_topology(
             "total_edges": len(edges),
             "real_telemetry_events": real_events,
             "simulated_events": simulated_events,
+            "verified_external_events": verified_external_events,
+            "unverified_external_events": unverified_external_events,
         },
         "nodes": node_list,
         "edges": edges,

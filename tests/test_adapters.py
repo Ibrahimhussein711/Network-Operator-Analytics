@@ -4,23 +4,22 @@ import pytest
 
 from adapters import (
     NormalizationError,
+    c2_file_to_events,
+    c2_payload_to_events,
     normalize_external_event,
-    parse_zeek_lines,
-    zeek_file_to_events,
-    zeek_records_to_events,
 )
 from api.app import create_app
 from api.config import EnvironmentEnum, IngestionSettings
 from api.dependencies import reset_event_repository
 
 
-def test_normalize_minimal_p4_p5_p6_real_telemetry():
-    """Minimal external P4, P5, and P6 events normalize into valid non-simulated envelopes."""
+def test_normalize_minimal_p4_p5_p6_external_telemetry():
+    """Minimal external P4, P5, and P6 events normalize into valid unverified external envelopes."""
     p4_ev = normalize_external_event(
         {
             "source": "p4_c2",
             "type": "agent_registered",
-            "entity_id": "agent-real-01",
+            "entity_id": "agent-ext-01",
             "host_ip": "10.0.1.50",
             "dst_ip": "192.168.50.10",
         }
@@ -29,8 +28,8 @@ def test_normalize_minimal_p4_p5_p6_real_telemetry():
         {
             "source": "p5_shell",
             "type": "connection_established",
-            "entity_id": "sess-real-01",
-            "parent_id": "agent-real-01",
+            "entity_id": "sess-ext-01",
+            "parent_id": "agent-ext-01",
             "host_ip": "10.0.1.50",
             "dst_ip": "192.168.50.10",
             "dst_port": 4444,
@@ -40,7 +39,7 @@ def test_normalize_minimal_p4_p5_p6_real_telemetry():
         {
             "source": "p6_exfil",
             "type": "transfer_completed",
-            "entity_id": "xfer-real-01",
+            "entity_id": "xfer-ext-01",
             "host_ip": "10.0.1.50",
             "dst_ip": "192.168.50.25",
             "protocol": "icmp",
@@ -51,6 +50,7 @@ def test_normalize_minimal_p4_p5_p6_real_telemetry():
     )
 
     assert p4_ev.metadata.is_simulated is False
+    assert p4_ev.metadata.provenance.value == "unverified_external"
     assert p5_ev.metadata.is_simulated is False
     assert p6_ev.metadata.is_simulated is False
     assert p6_ev.destination is not None
@@ -66,38 +66,23 @@ def test_normalize_rejects_invalid_or_p7_events():
         normalize_external_event({"source": "p7_analytics", "type": "beacon_missed", "entity_id": "a1"})
 
 
-def test_zeek_sample_file_covers_all_three_sources():
-    """Sample Zeek conn.log maps to P4, P5, and P6 events with is_simulated=False."""
-    sample_path = Path(__file__).resolve().parent.parent / "samples" / "zeek_conn_sample.log"
-    events = zeek_file_to_events(sample_path, campaign_id="zeek-test-01", run_id="run-01")
+def test_c2_sample_fixture_is_always_classified_as_simulated():
+    """Manually created samples/c2_relay_sample.json must always be classified as simulated."""
+    sample_path = Path(__file__).resolve().parent.parent / "samples" / "c2_relay_sample.json"
+    events = c2_file_to_events(sample_path, default_campaign_id="c2-sample-01", default_run_id="run-01", is_simulated=False)
 
-    assert len(events) >= 7
+    assert len(events) >= 8
     sources = {ev.source.value for ev in events}
     assert sources == {"p4_c2", "p5_shell", "p6_exfil"}
-    assert all(ev.metadata.is_simulated is False for ev in events)
-    assert all(ev.metadata.generator == "zeek-conn-adapter" for ev in events)
+    assert all(ev.metadata.is_simulated is True for ev in events)
+    assert all(ev.metadata.provenance.value == "simulated" for ev in events)
 
 
-def test_zeek_tsv_format_parsing():
-    """Standard Zeek TSV #fields format parses cleanly."""
-    tsv_lines = [
-        "#separator \\x09",
-        "#fields\tts\tuid\tid.orig_h\tid.orig_p\tid.resp_h\tid.resp_p\tproto\tservice\tduration\torig_bytes\tresp_bytes\tconn_state",
-        "1765785600.0\tCTsv01\t10.0.0.5\t50123\t192.168.1.10\t443\ttcp\tssl\t0.3\t200\t800\tSF",
-    ]
-    records = parse_zeek_lines(tsv_lines)
-    assert len(records) == 1
-    events = zeek_records_to_events(records)
-    assert len(events) == 1
-    assert events[0].source.value == "p4_c2"
-    assert events[0].type == "agent_registered"
-
-
-def test_real_zeek_events_ingested_via_api():
-    """Normalized non-simulated Zeek events are accepted by POST /api/v1/events/batch."""
+def test_c2_sample_ingested_via_api():
+    """Simulated C2 sample fixture is accepted by POST /api/v1/c2/ingest and retains simulated provenance."""
     reset_event_repository()
-    sample_path = Path(__file__).resolve().parent.parent / "samples" / "zeek_conn_sample.log"
-    events = zeek_file_to_events(sample_path, campaign_id="zeek-api-01", run_id="run-01")
+    sample_path = Path(__file__).resolve().parent.parent / "samples" / "c2_relay_sample.json"
+    events = c2_file_to_events(sample_path, default_campaign_id="c2-api-01", default_run_id="run-01")
 
     test_settings = IngestionSettings(
         ENVIRONMENT=EnvironmentEnum.TESTING,

@@ -20,6 +20,12 @@ _KIND_TO_CANONICAL_TYPE: Dict[str, str] = {
     "beacon_checkin": "beacon_checkin",
     "checkin": "beacon_checkin",
     "beacon": "beacon_checkin",
+    # Optional/synthetic agent lifecycle events (not verified P4 protocol)
+    "agent_stopped": "agent_stopped",
+    "stopped": "agent_stopped",
+    "agent_shutdown": "agent_stopped",
+    "agent_failed": "agent_failed",
+    "agent_error": "agent_failed",
     "task_started": "task_started",
     "task_dispatched": "task_started",
     "task_progress": "task_progress",
@@ -51,6 +57,8 @@ _KIND_TO_CANONICAL_TYPE: Dict[str, str] = {
 _SOURCE_BY_CANONICAL_TYPE: Dict[str, str] = {
     "agent_registered": "p4_c2",
     "beacon_checkin": "p4_c2",
+    "agent_stopped": "p4_c2",
+    "agent_failed": "p4_c2",
     "task_started": "p4_c2",
     "task_progress": "p4_c2",
     "task_completed": "p4_c2",
@@ -72,6 +80,7 @@ def c2_record_to_envelope(
     default_campaign_id: str = "c2-live-campaign-01",
     default_run_id: str = "run-01",
     is_simulated: bool = False,
+    trusted_sources: Optional[Iterable[str]] = None,
 ) -> CommonEventEnvelope:
     """
     Translates a single raw P4 C2 server payload (including C2-relayed P5/P6 tasks)
@@ -91,7 +100,7 @@ def c2_record_to_envelope(
     agent_id = raw.get("agent_id")
 
     # Resolve entity_id from C2-friendly identifiers
-    if canonical_type in {"agent_registered", "beacon_checkin"}:
+    if canonical_type in {"agent_registered", "beacon_checkin", "agent_stopped", "agent_failed"}:
         entity_id = raw.get("entity_id") or agent_id
         parent_id = None
     elif source == "p4_c2":
@@ -129,7 +138,8 @@ def c2_record_to_envelope(
             elif proto == "https_beacon":
                 proto = "https"
 
-            dst_port = None if proto == "icmp" else (c2_srv.get("port") or raw.get("c2_port") or raw.get("dst_port") or 443)
+            raw_port = c2_srv.get("port") or raw.get("c2_port") or raw.get("dst_port")
+            dst_port = None if proto == "icmp" else (int(raw_port) if raw_port is not None else None)
             default_role = (
                 "exfil_receiver"
                 if source == "p6_exfil"
@@ -163,6 +173,7 @@ def c2_record_to_envelope(
         default_run_id=default_run_id,
         default_generator=str(generator),
         is_simulated=is_simulated,
+        trusted_sources=trusted_sources,
     )
 
 
@@ -171,12 +182,17 @@ def c2_payload_to_events(
     default_campaign_id: str = "c2-live-campaign-01",
     default_run_id: str = "run-01",
     is_simulated: bool = False,
+    trusted_sources: Optional[Iterable[str]] = None,
 ) -> List[CommonEventEnvelope]:
     """
     Accepts either a single C2 JSON object, a list of C2 objects,
     or an envelope object {'events': [...]} / {'records': [...]}.
+    If the top-level object sets 'is_simulated': true, all contained events remain simulated.
     """
+    top_simulated = is_simulated
     if isinstance(payload, dict):
+        if payload.get("is_simulated") is True:
+            top_simulated = True
         if isinstance(payload.get("events"), list):
             items: Iterable[Dict[str, Any]] = payload["events"]
         elif isinstance(payload.get("records"), list):
@@ -193,7 +209,8 @@ def c2_payload_to_events(
             item,
             default_campaign_id=default_campaign_id,
             default_run_id=default_run_id,
-            is_simulated=is_simulated,
+            is_simulated=top_simulated,
+            trusted_sources=trusted_sources,
         )
         for item in items
     ]
@@ -203,6 +220,8 @@ def c2_file_to_events(
     file_path: str | Path,
     default_campaign_id: str = "c2-live-campaign-01",
     default_run_id: str = "run-01",
+    is_simulated: bool = True,
+    trusted_sources: Optional[Iterable[str]] = None,
 ) -> List[CommonEventEnvelope]:
     """Loads a JSON or JSON-lines file exported from P4 C2 and converts to CommonEventEnvelope."""
     text = Path(file_path).read_text(encoding="utf-8").strip()
@@ -215,6 +234,8 @@ def c2_file_to_events(
                 data,
                 default_campaign_id=default_campaign_id,
                 default_run_id=default_run_id,
+                is_simulated=is_simulated,
+                trusted_sources=trusted_sources,
             )
         except json.JSONDecodeError:
             pass
@@ -224,6 +245,8 @@ def c2_file_to_events(
         items,
         default_campaign_id=default_campaign_id,
         default_run_id=default_run_id,
+        is_simulated=is_simulated,
+        trusted_sources=trusted_sources,
     )
 
 

@@ -1,18 +1,21 @@
 """
-Synthetic event generation package for Project 07 Red Analytics.
+C2-First Synthetic Scenario Package for Project 07 Red Analytics.
 """
 
-from .base import BaseSyntheticGenerator
-from .p4_generator import P4C2Generator
-from .p5_generator import P5ShellGenerator
-from .p6_generator import P6ExfilGenerator
-from .scenarios import generate_normal_scenario, generate_stalled_scenario
+from .c2_scenarios import (
+    C2_SCENARIOS,
+    C2ScenarioDefinition,
+    build_beacon_recovery_event,
+    generate_c2_scenario_envelopes,
+    generate_c2_scenario_payloads,
+    list_c2_scenarios,
+)
 
 __all__ = [
-    "BaseSyntheticGenerator",
-    "P4C2Generator",
-    "P5ShellGenerator",
-    "P6ExfilGenerator",
-    "generate_normal_scenario",
-    "generate_stalled_scenario",
+    "C2_SCENARIOS",
+    "C2ScenarioDefinition",
+    "build_beacon_recovery_event",
+    "list_c2_scenarios",
+    "generate_c2_scenario_payloads",
+    "generate_c2_scenario_envelopes",
 ]

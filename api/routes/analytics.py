@@ -20,6 +20,7 @@ from engine.clock import IClock
 from engine.tracker import LifecycleTracker, EntityState
 from engine.watchdog import WatchdogEngine
 from engine.intelligence import build_attack_topology, build_mitre_matrix
+from models.base import resolve_event_provenance
 from models.envelope import CommonEventEnvelope
 from api.ws import live_stream
 
@@ -43,6 +44,8 @@ class EntitySummary(BaseModel):
     last_received_at: datetime
     bytes_transferred_total: int
     event_count: int
+    is_simulated: bool = True
+    provenance: str = "simulated"
 
 
 class AnalyticsOverviewResponse(BaseModel):
@@ -56,6 +59,7 @@ class AnalyticsOverviewResponse(BaseModel):
     entities: Dict[str, int]
     stalled_count: int
     timeout_count: int
+    provenance_summary: Dict[str, int] = {}
 
 
 class AlertItem(BaseModel):
@@ -76,6 +80,8 @@ class AlertItem(BaseModel):
     is_timeout: bool
     timeout_at: Optional[datetime]
     message: str
+    is_simulated: bool = True
+    provenance: str = "simulated"
 
 
 class AlertsResponse(BaseModel):
@@ -104,6 +110,7 @@ class RunMetrics(BaseModel):
     total_alerts: int
     bytes_transferred: int
     duration_sec: Optional[float]
+    provenance_summary: Dict[str, int] = {}
 
 
 class RunComparisonResponse(BaseModel):
@@ -113,6 +120,8 @@ class RunComparisonResponse(BaseModel):
     run_b: RunMetrics
     differences: Dict[str, Any]
     generated_at: datetime
+    provenance_compatible: bool = True
+    provenance_note: str = ""
 
 
 class CampaignReportResponse(BaseModel):
@@ -130,7 +139,20 @@ class CampaignReportResponse(BaseModel):
     bytes_transferred_total: int
     stalled_incidents: int
     timeout_failures: int
+    provenance_summary: Dict[str, int] = {}
     entities: List[EntitySummary]
+
+
+def _summarize_provenance(events: List[CommonEventEnvelope]) -> Dict[str, int]:
+    counts = {"simulated": 0, "verified_external": 0, "unverified_external": 0}
+    for ev in events:
+        prov = resolve_event_provenance(
+            is_simulated=ev.metadata.is_simulated,
+            generator=ev.metadata.generator,
+            explicit_provenance=ev.metadata.provenance,
+        ).value
+        counts[prov] = counts.get(prov, 0) + 1
+    return counts
 
 
 # ==============================================================================
@@ -209,6 +231,7 @@ def get_analytics_overview(
         },
         stalled_count=stalled_count,
         timeout_count=timeout_count,
+        provenance_summary=_summarize_provenance(events),
     )
 
 
@@ -245,6 +268,8 @@ def get_entities(
             last_received_at=e.last_received_at,
             bytes_transferred_total=e.bytes_transferred_total,
             event_count=len(e.history_event_ids),
+            is_simulated=e.is_simulated,
+            provenance=e.provenance,
         )
         for e in entities
     ]
@@ -298,6 +323,8 @@ def get_campaign_report(
             last_received_at=e.last_received_at,
             bytes_transferred_total=e.bytes_transferred_total,
             event_count=len(e.history_event_ids),
+            is_simulated=e.is_simulated,
+            provenance=e.provenance,
         )
         for e in entities
     ]
@@ -316,6 +343,7 @@ def get_campaign_report(
         bytes_transferred_total=bytes_transferred,
         stalled_incidents=stalled_incidents,
         timeout_failures=timeout_failures,
+        provenance_summary=_summarize_provenance(events),
         entities=entity_summaries,
     )
 
@@ -360,6 +388,8 @@ def get_alerts(
             is_timeout=a.is_timeout,
             timeout_at=a.timeout_at,
             message=a.message,
+            is_simulated=a.is_simulated,
+            provenance=a.provenance,
         )
         for a in raw_alerts
     ]
@@ -457,6 +487,7 @@ def compare_runs(
             total_alerts=len(alerts),
             bytes_transferred=bytes_total,
             duration_sec=duration,
+            provenance_summary=_summarize_provenance(events),
         )
 
     metrics_a = _calc_run_metrics(run_a)
@@ -473,62 +504,32 @@ def compare_runs(
         "new_techniques_in_run_b": [t for t in metrics_b.technique_ids if t not in metrics_a.technique_ids],
     }
 
+    def _dominant_prov(summary: Dict[str, int]) -> str:
+        active = [k for k, v in summary.items() if v > 0]
+        if not active:
+            return "empty"
+        if len(active) > 1:
+            return "mixed"
+        return active[0]
+
+    prov_a = _dominant_prov(metrics_a.provenance_summary)
+    prov_b = _dominant_prov(metrics_b.provenance_summary)
+    compatible = prov_a == prov_b or prov_a == "empty" or prov_b == "empty"
+    prov_note = (
+        f"Both runs share provenance '{prov_a}'."
+        if compatible
+        else f"Mixed provenance comparison: {run_a} is '{prov_a}', {run_b} is '{prov_b}'."
+    )
+
     return RunComparisonResponse(
         campaign_id=campaign_id,
         run_a=metrics_a,
         run_b=metrics_b,
         differences=diffs,
         generated_at=datetime.now(timezone.utc),
+        provenance_compatible=compatible,
+        provenance_note=prov_note,
     )
-
-
-# ==============================================================================
-# DEMO CONTROLS ENDPOINT
-# ==============================================================================
-
-@router.post(
-    "/demo/inject",
-    summary="Inject pre-packaged synthetic demonstration scenario",
-)
-def inject_demo_scenario(
-    scenario: str = Query("normal", description="Scenario type: normal, agent_stalled, task_stalled, handshake_timeout, session_stalled, transfer_stalled, mixed"),
-    campaign_id: Optional[str] = Query(None),
-    run_id: Optional[str] = Query(None),
-    repo: IEventRepository = Depends(get_event_repository),
-    tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
-    clock: IClock = Depends(get_system_clock),
-) -> Dict[str, Any]:
-    from synthetic.scenarios import SCENARIO_BUILDERS
-    from api.hashing import compute_canonical_payload_hash
-    from uuid import uuid4
-
-    cid = campaign_id or f"demo-{scenario.replace('_', '-')}-{uuid4().hex[:6]}"
-    rid = run_id or "run-01"
-
-    builders = SCENARIO_BUILDERS
-
-    builder = builders.get(scenario, builders["normal"])
-    raw_events = builder(campaign_id=cid, run_id=rid)
-
-    now = clock.now()
-    ingested = 0
-    for raw in raw_events:
-        raw["received_at"] = now.isoformat()
-        raw["ts"] = now.isoformat()
-        ev = CommonEventEnvelope.model_validate(raw)
-        h = compute_canonical_payload_hash(ev)
-        repo.save_if_absent(ev, h)
-        tracker.process_event(ev)
-        live_stream.publish_event_sync(ev)
-        ingested += 1
-
-    return {
-        "status": "success",
-        "scenario": scenario,
-        "campaign_id": cid,
-        "run_id": rid,
-        "events_injected": ingested,
-    }
 
 @router.get(
     "/analytics/mitre",

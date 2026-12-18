@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from uuid import uuid4
 
+from models.base import resolve_event_provenance
 from models.envelope import (
     CommonEventEnvelope,
     MANDATORY_TIMEOUT_EVENTS,
@@ -23,6 +24,8 @@ class NormalizationError(ValueError):
 _TYPE_TO_ENTITY_TYPE: Dict[str, str] = {
     "agent_registered": EntityTypeEnum.AGENT.value,
     "beacon_checkin": EntityTypeEnum.AGENT.value,
+    "agent_stopped": EntityTypeEnum.AGENT.value,
+    "agent_failed": EntityTypeEnum.AGENT.value,
     "task_started": EntityTypeEnum.TASK.value,
     "task_progress": EntityTypeEnum.TASK.value,
     "task_completed": EntityTypeEnum.TASK.value,
@@ -70,30 +73,50 @@ _DEFAULT_TECHNIQUES: Dict[str, Dict[str, Any]] = {
 }
 
 
-def _default_details_for(event_type: str, raw: Dict[str, Any]) -> Dict[str, Any]:
+def _default_details_for(event_type: str, raw: Dict[str, Any], is_simulated: bool = False) -> Dict[str, Any]:
+    """
+    Extracts type-specific details from raw telemetry.
+    Data integrity rule: when is_simulated=False, optional measurements that were NOT
+    supplied by the external source remain None rather than being fabricated.
+    """
     channel = raw.get("channel")
     if event_type == "agent_registered":
         return {
-            "channel": channel or "https",
-            "agent_version": "1.0.0",
-            "beacon_interval_sec": int(raw.get("beacon_interval_sec", 10)),
-            "jitter_percent": int(raw.get("jitter_percent", 10)),
-            "encryption_scheme": "aes-256-gcm",
-            "supported_executors": ["internal_simulator"],
+            "channel": channel or ("https" if is_simulated else None),
+            "agent_version": raw.get("agent_version") or ("1.0.0" if is_simulated else None),
+            "beacon_interval_sec": int(raw["beacon_interval_sec"]) if raw.get("beacon_interval_sec") is not None else (10 if is_simulated else None),
+            "jitter_percent": int(raw["jitter_percent"]) if raw.get("jitter_percent") is not None else (10 if is_simulated else None),
+            "encryption_scheme": raw.get("encryption_scheme") or ("aes-256-gcm" if is_simulated else None),
+            "supported_executors": raw.get("supported_executors") or (["internal_simulator"] if is_simulated else None),
         }
     if event_type == "beacon_checkin":
         return {
-            "channel": channel or "https",
-            "beacon_counter": int(raw.get("beacon_counter", 1)),
-            "latency_ms": int(raw.get("latency_ms", 20)),
-            "tasks_pending_count": int(raw.get("tasks_pending_count", 0)),
+            "channel": channel or ("https" if is_simulated else None),
+            "beacon_counter": int(raw["beacon_counter"]) if raw.get("beacon_counter") is not None else (1 if is_simulated else None),
+            "latency_ms": int(raw["latency_ms"]) if raw.get("latency_ms") is not None else (20 if is_simulated else None),
+            "tasks_pending_count": int(raw["tasks_pending_count"]) if raw.get("tasks_pending_count") is not None else (0 if is_simulated else None),
+        }
+    if event_type == "agent_stopped":
+        return {
+            "exit_reason": raw.get("exit_reason") or "normal_shutdown",
+            "total_uptime_sec": int(raw["total_uptime_sec"]) if raw.get("total_uptime_sec") is not None else None,
+            "tasks_completed_count": int(raw["tasks_completed_count"]) if raw.get("tasks_completed_count") is not None else None,
+        }
+    if event_type == "agent_failed":
+        error_msg = raw.get("error_message")
+        if not is_simulated and not error_msg:
+            raise NormalizationError("External 'agent_failed' event requires an explicit 'error_message'.")
+        return {
+            "error_type": raw.get("error_type") or "AgentFatalError",
+            "error_message": error_msg or "Simulated agent failure",
+            "exit_code": int(raw["exit_code"]) if raw.get("exit_code") is not None else None,
         }
     if event_type == "task_started":
         return {
             "channel": channel or "https",
-            "action_label": "simulate_host_inventory",
-            "task_parameters": {"scope": "system", "detail_level": "basic"},
-            "executor": "internal_simulator",
+            "action_label": raw.get("action_label") or "simulate_host_inventory",
+            "task_parameters": raw.get("task_parameters") or {"scope": "system", "detail_level": "basic"},
+            "executor": raw.get("executor") or "internal_simulator",
         }
     if event_type == "task_progress":
         return {
@@ -104,101 +127,119 @@ def _default_details_for(event_type: str, raw: Dict[str, Any]) -> Dict[str, Any]
     if event_type == "task_completed":
         return {
             "exit_code": 0,
-            "execution_duration_ms": int(raw.get("duration_ms", 500)),
-            "output_summary": raw.get("output_summary", "External task completed"),
-            "total_output_bytes": int(raw.get("output_bytes", 512)),
+            "execution_duration_ms": int(raw["duration_ms"]) if raw.get("duration_ms") is not None else (500 if is_simulated else None),
+            "output_summary": raw.get("output_summary") or ("Simulated task completed" if is_simulated else None),
+            "total_output_bytes": int(raw["output_bytes"]) if raw.get("output_bytes") is not None else (512 if is_simulated else None),
         }
     if event_type == "task_failed":
+        error_msg = raw.get("error_message")
+        if not is_simulated and not error_msg:
+            raise NormalizationError("External 'task_failed' event requires an explicit 'error_message'.")
         return {
-            "exit_code": int(raw.get("exit_code", 1)),
-            "execution_duration_ms": int(raw.get("duration_ms", 500)),
-            "error_type": "ExecutionError",
-            "error_message": raw.get("error_message", "External task failed"),
+            "exit_code": int(raw["exit_code"]) if raw.get("exit_code") is not None else (1 if is_simulated else None),
+            "execution_duration_ms": int(raw["duration_ms"]) if raw.get("duration_ms") is not None else (500 if is_simulated else None),
+            "error_type": raw.get("error_type") or "ExecutionError",
+            "error_message": error_msg or "Simulated task failed",
         }
     if event_type == "connection_requested":
         return {
             "shell_technique": raw.get("shell_technique", "tcp_reverse"),
             "shell_environment": raw.get("shell_environment", "posix"),
-            "is_obfuscated": bool(raw.get("is_obfuscated", False)),
-            "encoding_type": raw.get("encoding_type", "none"),
+            "is_obfuscated": bool(raw["is_obfuscated"]) if raw.get("is_obfuscated") is not None else (False if is_simulated else None),
+            "encoding_type": raw.get("encoding_type") or ("none" if is_simulated else None),
         }
     if event_type == "connection_established":
         return {
             "shell_technique": raw.get("shell_technique", "tcp_reverse"),
             "shell_environment": raw.get("shell_environment", "posix"),
-            "is_obfuscated": bool(raw.get("is_obfuscated", False)),
-            "encoding_type": raw.get("encoding_type", "none"),
-            "handshake_duration_ms": int(raw.get("handshake_duration_ms", 120)),
-            "interactive_prompt_ready": True,
+            "is_obfuscated": bool(raw["is_obfuscated"]) if raw.get("is_obfuscated") is not None else (False if is_simulated else None),
+            "encoding_type": raw.get("encoding_type") or ("none" if is_simulated else None),
+            "handshake_duration_ms": int(raw["handshake_duration_ms"]) if raw.get("handshake_duration_ms") is not None else (120 if is_simulated else None),
+            "interactive_prompt_ready": bool(raw["interactive_prompt_ready"]) if raw.get("interactive_prompt_ready") is not None else (True if is_simulated else None),
         }
     if event_type == "connection_failed":
+        reason = raw.get("failure_reason")
+        if not is_simulated and not reason:
+            raise NormalizationError("External 'connection_failed' event requires an explicit 'failure_reason'.")
         return {
             "shell_technique": raw.get("shell_technique", "tcp_reverse"),
             "shell_environment": raw.get("shell_environment", "posix"),
-            "failure_reason": raw.get("failure_reason", "Connection refused"),
-            "attempt_duration_ms": int(raw.get("attempt_duration_ms", 1000)),
+            "failure_reason": reason or "Connection refused",
+            "attempt_duration_ms": int(raw["attempt_duration_ms"]) if raw.get("attempt_duration_ms") is not None else (1000 if is_simulated else None),
         }
     if event_type == "session_activity":
         return {
             "shell_technique": raw.get("shell_technique", "tcp_reverse"),
             "shell_environment": raw.get("shell_environment", "posix"),
-            "is_obfuscated": bool(raw.get("is_obfuscated", False)),
-            "encoding_type": raw.get("encoding_type", "none"),
+            "is_obfuscated": bool(raw["is_obfuscated"]) if raw.get("is_obfuscated") is not None else (False if is_simulated else None),
+            "encoding_type": raw.get("encoding_type") or ("none" if is_simulated else None),
             "command_label": raw.get("command_label", "simulate_query_os_version"),
-            "command_count_cumulative": int(raw.get("command_count", 1)),
-            "session_uptime_sec": int(raw.get("uptime_sec", 10)),
+            "command_count_cumulative": int(raw["command_count"]) if raw.get("command_count") is not None else (1 if is_simulated else None),
+            "session_uptime_sec": int(raw["uptime_sec"]) if raw.get("uptime_sec") is not None else (10 if is_simulated else None),
         }
     if event_type == "session_closed":
         return {
             "shell_technique": raw.get("shell_technique", "tcp_reverse"),
             "shell_environment": raw.get("shell_environment", "posix"),
             "exit_reason": raw.get("exit_reason", "session_ended"),
-            "total_session_duration_sec": int(raw.get("total_duration_sec", 60)),
-            "total_commands_executed": int(raw.get("total_commands", 1)),
+            "total_session_duration_sec": int(raw["total_duration_sec"]) if raw.get("total_duration_sec") is not None else (60 if is_simulated else None),
+            "total_commands_executed": int(raw["total_commands"]) if raw.get("total_commands") is not None else (1 if is_simulated else None),
         }
     if event_type == "transfer_started":
-        total_size = int(raw.get("total_size_bytes", 1024))
-        chunk_size = int(raw.get("chunk_size_bytes", min(512, total_size)))
-        chunks_total = max(1, (total_size + chunk_size - 1) // chunk_size)
+        total_size = int(raw["total_size_bytes"]) if raw.get("total_size_bytes") is not None else (1024 if is_simulated else None)
+        chunk_size = int(raw["chunk_size_bytes"]) if raw.get("chunk_size_bytes") is not None else (min(512, total_size) if total_size is not None else None)
+        chunks_total = (
+            max(1, (total_size + chunk_size - 1) // chunk_size)
+            if (total_size is not None and chunk_size is not None)
+            else None
+        )
         return {
-            "channel": channel or "https_beacon",
-            "synthetic_payload_id": raw.get("payload_id", "external-payload-01"),
-            "encoding_type": raw.get("encoding_type", "base64"),
+            "channel": channel or ("https_beacon" if is_simulated else None),
+            "synthetic_payload_id": raw.get("payload_id") or ("sim-payload-01" if is_simulated else None),
+            "encoding_type": raw.get("encoding_type") or ("base64" if is_simulated else None),
             "total_size_bytes": total_size,
             "chunk_size_bytes": chunk_size,
             "chunks_total": chunks_total,
         }
     if event_type == "transfer_progress":
-        total_size = int(raw.get("total_size_bytes", 1024))
-        transferred = min(total_size, int(raw.get("bytes_transferred_total", 512)))
+        total_size = int(raw["total_size_bytes"]) if raw.get("total_size_bytes") is not None else (1024 if is_simulated else None)
+        transferred = (
+            min(total_size, int(raw["bytes_transferred_total"]))
+            if (raw.get("bytes_transferred_total") is not None and total_size is not None)
+            else (int(raw["bytes_transferred_total"]) if raw.get("bytes_transferred_total") is not None else (512 if is_simulated else None))
+        )
         return {
-            "channel": channel or "https_beacon",
-            "synthetic_payload_id": raw.get("payload_id", "external-payload-01"),
-            "encoding_type": raw.get("encoding_type", "base64"),
-            "chunk_index": int(raw.get("chunk_index", 0)),
-            "chunks_total": int(raw.get("chunks_total", 2)),
+            "channel": channel or ("https_beacon" if is_simulated else None),
+            "synthetic_payload_id": raw.get("payload_id") or ("sim-payload-01" if is_simulated else None),
+            "encoding_type": raw.get("encoding_type") or ("base64" if is_simulated else None),
+            "chunk_index": int(raw["chunk_index"]) if raw.get("chunk_index") is not None else (0 if is_simulated else None),
+            "chunks_total": int(raw["chunks_total"]) if raw.get("chunks_total") is not None else (2 if is_simulated else None),
             "bytes_transferred_total": transferred,
             "total_size_bytes": total_size,
         }
     if event_type == "transfer_completed":
-        total_bytes = max(1, int(raw.get("total_size_bytes", 1024)))
-        duration = max(0.1, float(raw.get("total_duration_sec", 2.0)))
+        total_bytes = int(raw["total_size_bytes"]) if raw.get("total_size_bytes") is not None else (1024 if is_simulated else None)
+        duration = float(raw["total_duration_sec"]) if raw.get("total_duration_sec") is not None else (2.0 if is_simulated else None)
+        throughput = round(total_bytes / duration, 2) if (total_bytes is not None and duration is not None and duration > 0) else None
         return {
-            "channel": channel or "https_beacon",
-            "synthetic_payload_id": raw.get("payload_id", "external-payload-01"),
+            "channel": channel or ("https_beacon" if is_simulated else None),
+            "synthetic_payload_id": raw.get("payload_id") or ("sim-payload-01" if is_simulated else None),
             "total_bytes_transferred": total_bytes,
-            "total_chunks_sent": max(1, int(raw.get("chunks_total", 2))),
+            "total_chunks_sent": int(raw["chunks_total"]) if raw.get("chunks_total") is not None else (2 if is_simulated else None),
             "total_duration_sec": duration,
-            "effective_throughput_bps": round(total_bytes / duration, 2),
-            "verification_hash": raw.get("verification_hash", "sha256-external-telemetry"),
+            "effective_throughput_bps": throughput,
+            "verification_hash": raw.get("verification_hash") or ("sha256-simulated-fixture" if is_simulated else None),
         }
     if event_type == "transfer_failed":
+        reason = raw.get("failure_reason")
+        if not is_simulated and not reason:
+            raise NormalizationError("External 'transfer_failed' event requires an explicit 'failure_reason'.")
         return {
-            "channel": channel or "https_beacon",
-            "synthetic_payload_id": raw.get("payload_id", "external-payload-01"),
-            "failure_reason": raw.get("failure_reason", "Transfer interrupted"),
-            "bytes_transferred_before_failure": int(raw.get("bytes_transferred", 0)),
-            "chunks_transferred_before_failure": int(raw.get("chunks_transferred", 0)),
+            "channel": channel or ("https_beacon" if is_simulated else None),
+            "synthetic_payload_id": raw.get("payload_id") or ("sim-payload-01" if is_simulated else None),
+            "failure_reason": reason or "Transfer interrupted",
+            "bytes_transferred_before_failure": int(raw["bytes_transferred"]) if raw.get("bytes_transferred") is not None else None,
+            "chunks_transferred_before_failure": int(raw["chunks_transferred"]) if raw.get("chunks_transferred") is not None else None,
         }
     raise NormalizationError(f"Unsupported event type '{event_type}'.")
 
@@ -209,6 +250,7 @@ def normalize_external_event(
     default_run_id: str = "run-01",
     default_generator: str = "external-adapter",
     is_simulated: bool = False,
+    trusted_sources: Optional[Iterable[str]] = None,
 ) -> CommonEventEnvelope:
     """
     Normalizes an external or partial event payload into a validated CommonEventEnvelope.
@@ -242,7 +284,9 @@ def normalize_external_event(
 
     parent_id = raw_corr.get("parent_id", raw.get("parent_id"))
     if entity_type == EntityTypeEnum.TASK.value and not parent_id:
-        parent_id = raw.get("agent_id") or "agent-external-parent"
+        parent_id = raw.get("agent_id")
+        if not parent_id:
+            raise NormalizationError(f"Task event '{event_type}' requires a parent_id or agent_id.")
     if entity_type == EntityTypeEnum.AGENT.value:
         parent_id = None
 
@@ -250,6 +294,7 @@ def normalize_external_event(
         "entity_id": str(entity_id),
         "entity_type": entity_type,
         "parent_id": str(parent_id) if parent_id else None,
+        "incarnation_id": raw_corr.get("incarnation_id") or raw.get("incarnation_id"),
     }
 
     # Host normalization
@@ -286,22 +331,39 @@ def normalize_external_event(
     tech_defaults = _DEFAULT_TECHNIQUES[source]
     technique = {**tech_defaults, **raw_tech}
 
-    # Timeout normalization
-    timeout_sec = raw.get("timeout_sec")
-    if event_type in MANDATORY_TIMEOUT_EVENTS and timeout_sec is None:
-        timeout_sec = 30
-
-    # Details normalization (merge caller overrides onto valid defaults)
-    provided_details = raw.get("details") if isinstance(raw.get("details"), dict) else {}
-    details = {**_default_details_for(event_type, raw), **provided_details}
-
-    # Metadata normalization
+    # Metadata normalization (resolve early so _default_details_for knows whether event is simulated)
     raw_meta = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    effective_simulated = bool(raw_meta.get("is_simulated", raw.get("is_simulated", is_simulated)))
+    # Critical provenance invariant: if caller passed is_simulated=True, never allow inner flags to downgrade it to real
+    if is_simulated:
+        effective_simulated = True
+    effective_generator = str(raw_meta.get("generator") or raw.get("generator") or default_generator)
+    effective_provenance = resolve_event_provenance(
+        is_simulated=effective_simulated,
+        generator=effective_generator,
+        explicit_provenance=raw_meta.get("provenance") or raw.get("provenance"),
+        trusted_sources=trusted_sources,
+    )
     metadata = {
-        "is_simulated": raw_meta.get("is_simulated", raw.get("is_simulated", is_simulated)),
-        "generator": raw_meta.get("generator") or raw.get("generator") or default_generator,
+        "is_simulated": effective_simulated,
+        "generator": effective_generator,
         "inferred": False,
+        "provenance": effective_provenance.value,
     }
+
+    # Timeout normalization (distinguish source-provided timeout vs internal policy default)
+    timeout_sec = raw.get("timeout_sec")
+    timeout_origin: Optional[str] = None
+    if timeout_sec is not None:
+        timeout_origin = raw.get("timeout_origin") or "source"
+    elif event_type in MANDATORY_TIMEOUT_EVENTS:
+        from api.config import settings as _app_settings
+        timeout_sec = _app_settings.DEFAULT_INTERNAL_TIMEOUT_SEC
+        timeout_origin = "internal_policy"
+
+    # Details normalization (merge caller overrides onto valid defaults without fabricating external measurements)
+    provided_details = raw.get("details") if isinstance(raw.get("details"), dict) else {}
+    details = {**_default_details_for(event_type, raw, is_simulated=effective_simulated), **provided_details}
 
     payload: Dict[str, Any] = {
         "event_id": raw.get("event_id") or str(uuid4()),
@@ -317,6 +379,8 @@ def normalize_external_event(
         "technique": technique,
         "correlation": correlation,
         "timeout_sec": timeout_sec,
+        "timeout_origin": timeout_origin,
+        "sequence_number": raw.get("sequence_number"),
         "bytes_transferred_delta": raw.get("bytes_transferred_delta"),
         "details": details,
         "metadata": metadata,

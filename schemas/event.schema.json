@@ -53,6 +53,8 @@
       "enum": [
         "agent_registered",
         "beacon_checkin",
+        "agent_stopped",
+        "agent_failed",
         "task_started",
         "task_progress",
         "task_completed",
@@ -95,6 +97,14 @@
     "timeout_sec": {
       "type": ["integer", "null"],
       "exclusiveMinimum": 0
+    },
+    "timeout_origin": {
+      "type": ["string", "null"],
+      "enum": ["source", "internal_policy", null]
+    },
+    "sequence_number": {
+      "type": ["integer", "null"],
+      "minimum": 0
     },
     "bytes_transferred_delta": {
       "type": ["integer", "null"],
@@ -238,6 +248,9 @@
         },
         "parent_id": {
           "type": ["string", "null"]
+        },
+        "incarnation_id": {
+          "type": ["string", "null"]
         }
       },
       "additionalProperties": false
@@ -248,7 +261,8 @@
       "properties": {
         "is_simulated": { "type": "boolean" },
         "generator": { "type": "string", "minLength": 1 },
-        "inferred": { "type": "boolean" }
+        "inferred": { "type": "boolean" },
+        "provenance": { "type": ["string", "null"], "enum": ["simulated", "verified_external", "unverified_external", null] }
       },
       "additionalProperties": false
     }
@@ -264,6 +278,8 @@
             "enum": [
               "agent_registered",
               "beacon_checkin",
+              "agent_stopped",
+              "agent_failed",
               "task_started",
               "task_progress",
               "task_completed",
@@ -344,6 +360,14 @@
     {
       "if": { "properties": { "type": { "const": "beacon_checkin" } } },
       "then": { "properties": { "status": { "const": "running" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "agent_stopped" } } },
+      "then": { "properties": { "status": { "const": "completed" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "agent_failed" } } },
+      "then": { "properties": { "status": { "const": "failed" } } }
     },
     {
       "if": { "properties": { "type": { "const": "task_started" } } },
@@ -443,7 +467,7 @@
 
     {
       "comment": "Correlation entity_type constraints",
-      "if": { "properties": { "type": { "enum": ["agent_registered", "beacon_checkin", "beacon_missed"] } } },
+      "if": { "properties": { "type": { "enum": ["agent_registered", "beacon_checkin", "agent_stopped", "agent_failed", "beacon_missed"] } } },
       "then": {
         "properties": {
           "correlation": {

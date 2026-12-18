@@ -28,6 +28,13 @@ class IngestionSettings(BaseSettings):
     SQLITE_DB_PATH: str = "data/p7_analytics.db"
     WATCHDOG_AUTO_EVALUATE: bool = True
     WATCHDOG_INTERVAL_SEC: float = 1.0
+    DEFAULT_INTERNAL_TIMEOUT_SEC: int = 30
+    SYNTHETIC_MODE: bool = True
+    TRUSTED_C2_SOURCES: str = ""
+
+    @property
+    def trusted_c2_sources_set(self) -> set[str]:
+        return {s.strip() for s in self.TRUSTED_C2_SOURCES.split(",") if s.strip()}
 
     @model_validator(mode="after")
     def enforce_production_security(self) -> "IngestionSettings":

@@ -1,7 +1,7 @@
 from pathlib import Path
 from fastapi.testclient import TestClient
 
-from adapters import normalize_external_event, zeek_file_to_events
+from adapters import c2_file_to_events, normalize_external_event
 from api.app import create_app
 from api.config import EnvironmentEnum, IngestionSettings
 from api.dependencies import reset_event_repository
@@ -16,10 +16,10 @@ def _create_test_client():
     return TestClient(create_app(test_settings))
 
 
-def test_mitre_matrix_endpoint_with_zeek_and_synthetic_data():
-    """Verifies GET /api/v1/analytics/mitre aggregates tactics, techniques, and entity outcomes."""
-    sample_path = Path(__file__).resolve().parent.parent / "samples" / "zeek_conn_sample.log"
-    events = zeek_file_to_events(sample_path, campaign_id="intel-camp-01", run_id="run-01")
+def test_mitre_matrix_endpoint_with_c2_and_external_data():
+    """Verifies GET /api/v1/analytics/mitre aggregates tactics, techniques, and provenance."""
+    sample_path = Path(__file__).resolve().parent.parent / "samples" / "c2_relay_sample.json"
+    events = c2_file_to_events(sample_path, default_campaign_id="intel-camp-01", default_run_id="run-01")
 
     with _create_test_client() as client:
         ingest_resp = client.post(
@@ -34,8 +34,8 @@ def test_mitre_matrix_endpoint_with_zeek_and_synthetic_data():
 
         assert data["unique_tactics_count"] == 3
         attack_ids = {t["attack_id"] for t in data["techniques"]}
-        assert {"T1071.001", "T1059", "T1048.003", "T1048"}.issubset(attack_ids)
-        assert all(t["real_events"] > 0 for t in data["techniques"])
+        assert {"T1071.001", "T1059", "T1041"}.issubset(attack_ids)
+        assert all(t["simulated_events"] > 0 for t in data["techniques"])
 
 
 def test_topology_endpoint_tracks_pivots_hosts_and_parent_child_links():

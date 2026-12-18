@@ -1,9 +1,11 @@
 import React from 'react';
 import {
   LayoutDashboard,
-  Layers,
+  Radio,
   Activity,
-  Boxes,
+  Server,
+  Network,
+  Shield,
   Bell,
   BarChart3,
   FileText,
@@ -11,9 +13,11 @@ import {
 
 export type PageId =
   | 'overview'
-  | 'campaigns'
+  | 'c2_ops'
   | 'events'
   | 'entities'
+  | 'topology'
+  | 'mitre'
   | 'alerts'
   | 'analytics'
   | 'reports';
@@ -31,9 +35,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const navItems = [
     { id: 'overview' as PageId, label: 'Overview', icon: LayoutDashboard },
-    { id: 'campaigns' as PageId, label: 'Campaigns & Runs', icon: Layers },
-    { id: 'events' as PageId, label: 'Live Events', icon: Activity },
-    { id: 'entities' as PageId, label: 'Tracked Entities', icon: Boxes },
+    { id: 'c2_ops' as PageId, label: 'C2 Operations', icon: Radio },
+    { id: 'events' as PageId, label: 'Events', icon: Activity },
+    { id: 'entities' as PageId, label: 'Agents & Hosts', icon: Server },
+    { id: 'topology' as PageId, label: 'Topology', icon: Network },
+    { id: 'mitre' as PageId, label: 'MITRE ATT&CK', icon: Shield },
     {
       id: 'alerts' as PageId,
       label: 'Alerts',

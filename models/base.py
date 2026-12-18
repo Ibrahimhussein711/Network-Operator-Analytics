@@ -1,6 +1,6 @@
-from typing import Optional
+from typing import Iterable, Optional
 from pydantic import BaseModel, ConfigDict, Field, IPvAnyAddress, model_validator
-from .enums import EndpointRoleEnum, EntityTypeEnum, ProtocolEnum
+from .enums import EndpointRoleEnum, EntityTypeEnum, ProtocolEnum, ProvenanceEnum
 
 class HostEndpoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -48,6 +48,7 @@ class Correlation(BaseModel):
     entity_id: str = Field(..., min_length=1)
     entity_type: EntityTypeEnum
     parent_id: Optional[str] = None
+    incarnation_id: Optional[str] = None
 
 class Metadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -55,3 +56,31 @@ class Metadata(BaseModel):
     is_simulated: bool = True
     generator: str = Field(..., min_length=1)
     inferred: bool = False
+    provenance: Optional[ProvenanceEnum] = None
+
+
+def resolve_event_provenance(
+    is_simulated: bool,
+    generator: Optional[str] = None,
+    explicit_provenance: Optional[str | ProvenanceEnum] = None,
+    trusted_sources: Optional[Iterable[str]] = None,
+) -> ProvenanceEnum:
+    """
+    Determines authoritative event provenance.
+    Critical rule: simulated events are NEVER promoted to external/real.
+    External events are only 'verified_external' when their generator/source is explicitly trusted.
+    """
+    if is_simulated:
+        return ProvenanceEnum.SIMULATED
+    if explicit_provenance == ProvenanceEnum.SIMULATED or explicit_provenance == ProvenanceEnum.SIMULATED.value:
+        return ProvenanceEnum.SIMULATED
+
+    trusted = {s.strip() for s in (trusted_sources or []) if s and s.strip()}
+    gen_name = (generator or "").strip()
+    if gen_name and gen_name in trusted:
+        return ProvenanceEnum.VERIFIED_EXTERNAL
+    if explicit_provenance == ProvenanceEnum.VERIFIED_EXTERNAL or explicit_provenance == ProvenanceEnum.VERIFIED_EXTERNAL.value:
+        # Preserve already-verified stored events only if trusted_sources is not provided (e.g. read-back)
+        if trusted_sources is None:
+            return ProvenanceEnum.VERIFIED_EXTERNAL
+    return ProvenanceEnum.UNVERIFIED_EXTERNAL

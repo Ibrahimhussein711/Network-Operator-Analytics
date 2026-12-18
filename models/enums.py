@@ -58,6 +58,11 @@ class ExfilChannelEnum(StrEnum):
     ICMP_TUNNEL = "icmp_tunnel"
     HTTPS_BEACON = "https_beacon"
 
+class ProvenanceEnum(StrEnum):
+    SIMULATED = "simulated"
+    VERIFIED_EXTERNAL = "verified_external"
+    UNVERIFIED_EXTERNAL = "unverified_external"
+
 class C2ChannelEnum(StrEnum):
     HTTP = "http"
     HTTPS = "https"

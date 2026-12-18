@@ -47,20 +47,32 @@ P4TaskParamsUnion = Union[
 
 class P4AgentRegisteredDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    channel: C2ChannelEnum
-    agent_version: str = Field(..., min_length=1)
-    beacon_interval_sec: int = Field(..., gt=0)
-    jitter_percent: int = Field(..., ge=0, le=100)
-    encryption_scheme: str = Field(..., min_length=1)
-    supported_executors: list[P4ExecutorEnum] = Field(..., min_length=1)
+    channel: Optional[C2ChannelEnum] = None
+    agent_version: Optional[str] = Field(None, min_length=1)
+    beacon_interval_sec: Optional[int] = Field(None, gt=0)
+    jitter_percent: Optional[int] = Field(None, ge=0, le=100)
+    encryption_scheme: Optional[str] = Field(None, min_length=1)
+    supported_executors: Optional[list[P4ExecutorEnum]] = Field(None, min_length=1)
 
 class P4BeaconCheckinDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    channel: C2ChannelEnum
-    beacon_counter: int = Field(..., ge=1)
-    latency_ms: int = Field(..., ge=0)
-    tasks_pending_count: int = Field(..., ge=0)
+    channel: Optional[C2ChannelEnum] = None
+    beacon_counter: Optional[int] = Field(None, ge=1)
+    latency_ms: Optional[int] = Field(None, ge=0)
+    tasks_pending_count: Optional[int] = Field(None, ge=0)
     active_jitter_sec: Optional[float] = Field(None, ge=0.0)
+
+class P4AgentStoppedDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    exit_reason: str = Field("normal_shutdown", min_length=1)
+    total_uptime_sec: Optional[int] = Field(None, ge=0)
+    tasks_completed_count: Optional[int] = Field(None, ge=0)
+
+class P4AgentFailedDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    error_type: str = Field(..., min_length=1)
+    error_message: str = Field(..., min_length=1)
+    exit_code: Optional[int] = None
 
 class P4TaskStartedDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -80,14 +92,14 @@ class P4TaskProgressDetails(BaseModel):
 class P4TaskCompletedDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
     exit_code: Literal[0] = 0
-    execution_duration_ms: int = Field(..., ge=0)
-    output_summary: str = Field(..., min_length=1)
-    total_output_bytes: int = Field(..., ge=0)
+    execution_duration_ms: Optional[int] = Field(None, ge=0)
+    output_summary: Optional[str] = Field(None, min_length=1)
+    total_output_bytes: Optional[int] = Field(None, ge=0)
     bytes_transferred_total: Optional[int] = Field(None, ge=0)
 
 class P4TaskFailedDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    exit_code: int = Field(..., ne=0)
-    execution_duration_ms: int = Field(..., ge=0)
+    exit_code: Optional[int] = Field(None, ne=0)
+    execution_duration_ms: Optional[int] = Field(None, ge=0)
     error_type: str = Field(..., min_length=1)
     error_message: str = Field(..., min_length=1)

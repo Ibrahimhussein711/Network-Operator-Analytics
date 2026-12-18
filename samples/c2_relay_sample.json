@@ -1,4 +1,6 @@
 {
+  "is_simulated": true,
+  "fixture_note": "Manually created synthetic C2 fixture. Not verified P4 C2 server output.",
   "events": [
     {
       "kind": "agent_registered",

@@ -3,9 +3,12 @@ import {
   Flame,
   CheckCircle2,
   ChevronDown,
-  Play,
   Loader2,
+  RefreshCw,
 } from 'lucide-react';
+import { C2ModeResponse } from '../types';
+
+export type WsConnectionStatus = 'connected' | 'disconnected' | 'reconnecting';
 
 interface HeaderProps {
   campaigns: string[];
@@ -16,7 +19,8 @@ interface HeaderProps {
   onSelectRun: (run: string) => void;
   isLive: boolean;
   isReady: boolean;
-  onTriggerDemo: (scenario: any) => Promise<void>;
+  wsStatus: WsConnectionStatus;
+  c2Mode: C2ModeResponse | null;
   onTriggerWatchdogs: () => Promise<void>;
   onRefresh: () => void;
 }
@@ -30,13 +34,13 @@ export const Header: React.FC<HeaderProps> = ({
   onSelectRun,
   isLive,
   isReady,
-  onTriggerDemo,
+  wsStatus,
+  c2Mode,
   onTriggerWatchdogs,
   onRefresh,
 }) => {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [notification, setNotification] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
-  const [selectedScenario, setSelectedScenario] = useState<string>('normal');
 
   const handleAction = async (name: string, fn: () => Promise<any>) => {
     try {
@@ -52,15 +56,11 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
 
-  const scenarios = [
-    { id: 'normal', label: '1. Normal Scenario' },
-    { id: 'agent_stalled', label: '2. Agent Stalled' },
-    { id: 'task_stalled', label: '3. Task Stalled' },
-    { id: 'handshake_timeout', label: '4. Session Timeout' },
-    { id: 'session_stalled', label: '5. Session Stalled' },
-    { id: 'transfer_stalled', label: '6. Transfer Stalled' },
-    { id: 'mixed', label: '7. Mixed Operations' },
-  ];
+  const isSynthetic = c2Mode?.synthetic_mode ?? true;
+  const wsLabel =
+    wsStatus === 'connected' ? 'WS Connected' : wsStatus === 'reconnecting' ? 'WS Reconnecting' : 'WS Disconnected';
+  const wsColor =
+    wsStatus === 'connected' ? '#10b981' : wsStatus === 'reconnecting' ? '#f59e0b' : '#ef4444';
 
   return (
     <header className="header">
@@ -124,65 +124,59 @@ export const Header: React.FC<HeaderProps> = ({
           <ChevronDown size={14} color="var(--text-muted)" />
         </div>
 
-        {/* Option 2 Glowing Live Badge */}
-        <div className="live-pill">
-          <span className="pulse-dot" />
-          <span>Live</span>
-        </div>
-
-        {/* Quick Demo Scenario Injector */}
+        {/* Operating Mode Badge */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid var(--border-glass-bright)',
+            gap: '6px',
+            padding: '5px 12px',
             borderRadius: '20px',
-            padding: '2px 4px',
+            fontSize: '11px',
+            fontWeight: 700,
+            letterSpacing: '0.4px',
+            background: isSynthetic ? 'rgba(245, 158, 11, 0.16)' : 'rgba(16, 185, 129, 0.16)',
+            border: `1px solid ${isSynthetic ? 'rgba(245, 158, 11, 0.4)' : 'rgba(16, 185, 129, 0.4)'}`,
+            color: isSynthetic ? '#fbbf24' : '#34d399',
           }}
         >
-          <select
-            value={selectedScenario}
-            onChange={(e) => setSelectedScenario(e.target.value)}
-            style={{
-              background: 'transparent',
-              border: 'none',
-              color: 'var(--text-lavender)',
-              fontSize: '12px',
-              fontFamily: 'Inter, sans-serif',
-              fontWeight: 500,
-              padding: '4px 8px',
-              outline: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            {scenarios.map((s) => (
-              <option key={s.id} value={s.id} style={{ background: '#111428', color: '#fff' }}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={() => handleAction('Inject Scenario', () => onTriggerDemo(selectedScenario))}
-            disabled={loadingAction !== null}
-            style={{
-              background: 'rgba(114, 9, 183, 0.4)',
-              border: '1px solid rgba(168, 85, 247, 0.4)',
-              color: '#ffffff',
-              borderRadius: '16px',
-              padding: '4px 10px',
-              fontSize: '11px',
-              fontWeight: 600,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-            }}
-          >
-            {loadingAction === 'Inject Scenario' ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-            <span>Inject</span>
-          </button>
+          <span>{isSynthetic ? 'SYNTHETIC MODE' : 'LIVE INGESTION MODE'}</span>
         </div>
+
+        {/* WebSocket Status Badge */}
+        <div
+          className="live-pill"
+          title={`API: ${isLive && isReady ? 'Ready' : 'Checking'} | Stream: ${wsLabel}`}
+          style={{ borderColor: `${wsColor}55` }}
+        >
+          <span
+            className="pulse-dot"
+            style={{ backgroundColor: wsColor, boxShadow: `0 0 8px ${wsColor}` }}
+          />
+          <span>{wsLabel}</span>
+        </div>
+
+        {/* Refresh Button */}
+        <button
+          onClick={onRefresh}
+          title="Refresh Telemetry"
+          style={{
+            background: 'rgba(255, 255, 255, 0.05)',
+            border: '1px solid var(--border-glass-bright)',
+            color: 'var(--text-lavender)',
+            borderRadius: '20px',
+            padding: '6px 12px',
+            fontSize: '12px',
+            fontWeight: 600,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '5px',
+          }}
+        >
+          <RefreshCw size={13} />
+          <span>Refresh</span>
+        </button>
 
         {/* Watchdog Trigger Button */}
         <button

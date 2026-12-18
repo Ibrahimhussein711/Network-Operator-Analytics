@@ -2,6 +2,9 @@ import {
   AlertsResponse,
   AnalyticsOverviewResponse,
   AttackTopologyResponse,
+  C2ModeResponse,
+  C2ScenarioRunResponse,
+  C2ScenariosResponse,
   CampaignReportResponse,
   CommonEventEnvelope,
   EntitySummary,
@@ -133,25 +136,26 @@ export const api = {
     });
   },
 
-  // Demo Scenarios (all 7 scenarios)
-  injectDemo: (
-    scenario:
-      | 'normal'
-      | 'agent_stalled'
-      | 'task_stalled'
-      | 'handshake_timeout'
-      | 'session_stalled'
-      | 'transfer_stalled'
-      | 'mixed'
-      | 'stalled',
-    campaignId?: string | null,
-    runId?: string | null
+  // C2 Mode & Synthetic Scenarios
+  getC2Mode: () => request<C2ModeResponse>('/c2/mode'),
+  getC2Scenarios: () => request<C2ScenariosResponse>('/c2/scenarios'),
+  runC2Scenario: (
+    scenarioId: string,
+    params?: {
+      campaignId?: string | null;
+      runId?: string | null;
+      seed?: number | null;
+      path?: 'recovery' | 'timeout' | null;
+    }
   ) => {
-    const sp = new URLSearchParams({ scenario });
-    if (campaignId) sp.append('campaign_id', campaignId);
-    if (runId) sp.append('run_id', runId);
-    return request<{ status: string; scenario: string; campaign_id: string; run_id: string; events_injected: number }>(
-      `/demo/inject?${sp.toString()}`,
+    const sp = new URLSearchParams();
+    if (params?.campaignId) sp.append('campaign_id', params.campaignId);
+    if (params?.runId) sp.append('run_id', params.runId);
+    if (params?.seed !== undefined && params?.seed !== null) sp.append('seed', String(params.seed));
+    if (params?.path) sp.append('path', params.path);
+    const qs = sp.toString();
+    return request<C2ScenarioRunResponse>(
+      `/c2/scenarios/${encodeURIComponent(scenarioId)}/run${qs ? `?${qs}` : ''}`,
       { method: 'POST' }
     );
   },

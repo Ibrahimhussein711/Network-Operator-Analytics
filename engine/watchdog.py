@@ -271,9 +271,10 @@ class WatchdogEngine:
             "bytes_transferred_delta": None,
             "details": details.model_dump(mode="json") if hasattr(details, "model_dump") else details,
             "metadata": {
-                "is_simulated": True,
+                "is_simulated": entity.is_simulated,
                 "generator": "p7-analytics-engine",
                 "inferred": True,
+                "provenance": entity.provenance,
             },
         }
         return CommonEventEnvelope.model_validate(payload)
