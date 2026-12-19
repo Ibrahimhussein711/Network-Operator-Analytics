@@ -1,0 +1,11 @@
+.git
+.pytest_cache
+__pycache__
+*.pyc
+*.pyo
+*.zip
+data/p7_analytics.db*
+frontend/node_modules
+frontend/dist
+venv
+.venv
