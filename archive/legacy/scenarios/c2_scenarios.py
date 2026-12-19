@@ -721,6 +721,7 @@ def build_beacon_recovery_event(
     ts: Optional[datetime] = None,
     seed: Optional[int] = None,
     beacon_counter: int = 2,
+    host_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Generates a valid fresh `beacon_checkin` payload for Path A (Temporary Disconnection)
@@ -736,7 +737,7 @@ def build_beacon_recovery_event(
         "ts": eff_ts.isoformat().replace("+00:00", "Z"),
         "c2_server_id": "p4-c2-sim-core",
         "agent_id": agent_id,
-        "host_id": "sim-edge-recovered",
+        "host_id": host_id or "sim-edge-01",
         "host_ip": "10.30.60.77",
         "host_role": "target",
         "c2_ip": "198.51.100.10",
@@ -747,6 +748,60 @@ def build_beacon_recovery_event(
         "timeout_sec": 30,
         "is_simulated": True,
     }
+
+
+def build_beacon_followup_and_stop_events(
+    campaign_id: str,
+    run_id: str,
+    agent_id: str,
+    host_id: str,
+    base_ts: datetime,
+    seed: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Generates resumed periodic heartbeat + explicit `agent_stopped` after recovery
+    so Path A finishes cleanly without leaving a simulated agent ACTIVE indefinitely.
+    """
+    rng = _seeded_rng(seed, f"followup:{campaign_id}:{run_id}:{agent_id}")
+    return [
+        {
+            "event_id": _det_uuid(rng),
+            "kind": "beacon_checkin",
+            "campaign_id": campaign_id,
+            "run_id": run_id,
+            "ts": _iso_offset(base_ts, 1),
+            "c2_server_id": "p4-c2-sim-core",
+            "agent_id": agent_id,
+            "host_id": host_id,
+            "host_ip": "10.30.60.77",
+            "host_role": "target",
+            "c2_ip": "198.51.100.10",
+            "c2_port": 443,
+            "channel": "https",
+            "beacon_counter": 3,
+            "latency_ms": 24,
+            "timeout_sec": 30,
+            "is_simulated": True,
+        },
+        {
+            "event_id": _det_uuid(rng),
+            "kind": "agent_stopped",
+            "campaign_id": campaign_id,
+            "run_id": run_id,
+            "ts": _iso_offset(base_ts, 2),
+            "c2_server_id": "p4-c2-sim-core",
+            "agent_id": agent_id,
+            "host_id": host_id,
+            "host_ip": "10.30.60.77",
+            "host_role": "target",
+            "c2_ip": "198.51.100.10",
+            "c2_port": 443,
+            "exit_reason": "normal_shutdown_after_recovery",
+            "total_uptime_sec": 4,
+            "tasks_completed_count": 0,
+            "is_simulated": True,
+        },
+    ]
 
 
 C2_SCENARIOS: Dict[str, C2ScenarioDefinition] = {

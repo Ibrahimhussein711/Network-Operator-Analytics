@@ -36,11 +36,11 @@ def test_synthetic_mode_enabled_lists_and_runs_c2_scenarios():
 
         sc_res = client.get("/api/v1/c2/scenarios")
         assert sc_res.status_code == 200
-        assert len(sc_res.json()["scenarios"]) == 5
+        assert len(sc_res.json()["scenarios"]) == 2
 
         run_res = client.post(
-            "/api/v1/c2/scenarios/shell_lifecycle/run",
-            params={"campaign_id": "sim-shell-test", "run_id": "run-01", "seed": 7},
+            "/api/v1/c2/runs/clean/execute",
+            params={"campaign_id": "sim-clean-test", "run_id": "run-01", "seed": 7},
         )
         assert run_res.status_code == 200
         assert run_res.json()["is_simulated"] is True
@@ -62,7 +62,7 @@ def test_live_mode_disables_scenarios_and_enforces_provenance():
 
         # Scenarios endpoint returns empty list and execution is forbidden
         assert client.get("/api/v1/c2/scenarios").json()["scenarios"] == []
-        forbid_res = client.post("/api/v1/c2/scenarios/normal_c2_lifecycle/run")
+        forbid_res = client.post("/api/v1/c2/runs/clean/execute")
         assert forbid_res.status_code == 403
 
         # 1. Sample fixture must ALWAYS be classified as simulated even in LIVE MODE

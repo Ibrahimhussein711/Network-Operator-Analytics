@@ -115,3 +115,50 @@ def test_c2_ingest_endpoint_single_and_batch(c2_client):
 def test_c2_ingest_endpoint_returns_422_on_invalid_payload(c2_client):
     res = c2_client.post("/api/v1/c2/ingest", json={"kind": "bad_kind"})
     assert res.status_code == 422
+
+
+def test_c2_field_mapping_loaded_from_json_config(tmp_path):
+    import json
+    from adapters.c2_adapter import load_c2_field_mapping
+
+    kind_map, source_map = load_c2_field_mapping()
+    assert kind_map["agent_registered"] == "agent_registered"
+    assert source_map["connection_failed"] == "p5_shell"
+
+    custom_cfg = tmp_path / "custom_mapping.json"
+    custom_cfg.write_text(
+        json.dumps({
+            "kind_to_canonical_type": {"p4_custom_beacon": "beacon_checkin"},
+            "source_by_canonical_type": {"beacon_checkin": "p4_c2"},
+        }),
+        encoding="utf-8",
+    )
+    ck, cs = load_c2_field_mapping(custom_cfg)
+    assert ck == {"p4_custom_beacon": "beacon_checkin"}
+    assert cs == {"beacon_checkin": "p4_c2"}
+
+
+def test_request_size_limit_returns_413(c2_client):
+    res = c2_client.post(
+        "/api/v1/c2/ingest",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": str(6 * 1024 * 1024)},
+    )
+    assert res.status_code == 413
+    assert res.json()["error"] == "PAYLOAD_TOO_LARGE"
+
+
+def test_replay_c2_log_parses_json_and_ndjson(tmp_path):
+    import json
+    from scripts.replay_c2_log import load_c2_records
+
+    ndjson_file = tmp_path / "sample.ndjson"
+    ndjson_file.write_text(
+        json.dumps({"kind": "agent_registered", "agent_id": "a1"}) + "\n"
+        + json.dumps({"kind": "beacon_checkin", "agent_id": "a1"}) + "\n",
+        encoding="utf-8",
+    )
+    recs = load_c2_records(ndjson_file)
+    assert len(recs) == 2
+    assert recs[0]["kind"] == "agent_registered"
+    assert recs[1]["kind"] == "beacon_checkin"

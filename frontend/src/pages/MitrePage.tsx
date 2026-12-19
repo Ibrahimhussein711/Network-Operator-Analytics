@@ -1,16 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Shield } from 'lucide-react';
 import { api } from '../services/api';
-import { MitreMatrixResponse } from '../types';
+import { CommonEventEnvelope, EntitySummary, MitreMatrixResponse } from '../types';
 
 interface MitrePageProps {
   selectedCampaign?: string;
   selectedRun?: string;
+  events?: CommonEventEnvelope[];
+  entities?: EntitySummary[];
 }
 
 export const MitrePage: React.FC<MitrePageProps> = ({
   selectedCampaign,
   selectedRun,
+  events = [],
+  entities = [],
 }) => {
   const [mitre, setMitre] = useState<MitreMatrixResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -35,6 +39,66 @@ export const MitrePage: React.FC<MitrePageProps> = ({
       active = false;
     };
   }, [selectedCampaign, selectedRun]);
+
+  const techniqueSummary = useMemo(() => {
+    const entityMap = new Map(entities.map((e) => [e.entity_id, e]));
+    const byTech = new Map<
+      string,
+      {
+        attack_id: string;
+        attack_name: string;
+        tactic: string;
+        count: number;
+        entityIds: Set<string>;
+        hosts: Set<string>;
+      }
+    >();
+
+    for (const ev of events) {
+      const aid = ev.technique?.attack_id;
+      if (!aid) continue;
+      let rec = byTech.get(aid);
+      if (!rec) {
+        rec = {
+          attack_id: aid,
+          attack_name: ev.technique.attack_name || ev.technique.internal_name,
+          tactic: ev.technique.tactic || 'Unknown',
+          count: 0,
+          entityIds: new Set<string>(),
+          hosts: new Set<string>(),
+        };
+        byTech.set(aid, rec);
+      }
+      rec.count += 1;
+      rec.entityIds.add(ev.correlation.entity_id);
+      if (ev.host?.host_id) rec.hosts.add(ev.host.host_id);
+    }
+
+    return Array.from(byTech.values())
+      .map((rec) => {
+        let success = 0;
+        let failed = 0;
+        let stalled = 0;
+        rec.entityIds.forEach((eid) => {
+          const st = entityMap.get(eid);
+          if (!st) return;
+          if (st.current_status === 'completed' || st.current_status === 'running') success += 1;
+          else if (st.current_status === 'failed') failed += 1;
+          else if (st.current_status === 'stalled' || st.current_status === 'timeout' || st.is_stalled) stalled += 1;
+        });
+        return {
+          attack_id: rec.attack_id,
+          attack_name: rec.attack_name,
+          tactic: rec.tactic,
+          count: rec.count,
+          success,
+          failed,
+          stalled,
+          hosts: Array.from(rec.hosts),
+        };
+      })
+      .sort((a, b) => b.count - a.count);
+  }, [events, entities]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -103,6 +167,46 @@ export const MitrePage: React.FC<MitrePageProps> = ({
       ) : (
         <div className="glass-panel" style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
           No MITRE ATT&CK techniques recorded for the selected scope.
+        </div>
+      )}
+
+      {techniqueSummary.length > 0 && (
+        <div className="glass-panel" style={{ padding: '16px' }}>
+          <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#fff', margin: '0 0 12px 0' }}>
+            Per-Technique Operational Summary
+          </h3>
+          <div className="table-container">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Technique ID</th>
+                  <th>Name</th>
+                  <th>Tactic</th>
+                  <th>Events</th>
+                  <th>Success</th>
+                  <th>Failed</th>
+                  <th>Stalled / Timeout</th>
+                  <th>Hosts Affected</th>
+                </tr>
+              </thead>
+              <tbody>
+                {techniqueSummary.map((t) => (
+                  <tr key={t.attack_id}>
+                    <td className="font-mono" style={{ fontWeight: 700, color: '#93c5fd' }}>{t.attack_id}</td>
+                    <td>{t.attack_name}</td>
+                    <td><span className="badge info">{t.tactic}</span></td>
+                    <td>{t.count}</td>
+                    <td style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{t.success}</td>
+                    <td style={{ color: t.failed > 0 ? 'var(--accent-red)' : 'var(--text-muted)', fontWeight: 700 }}>{t.failed}</td>
+                    <td style={{ color: t.stalled > 0 ? 'var(--accent-amber)' : 'var(--text-muted)', fontWeight: 700 }}>{t.stalled}</td>
+                    <td className="font-mono" style={{ fontSize: '11px' }}>
+                      {t.hosts.length} ({t.hosts.join(', ')})
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

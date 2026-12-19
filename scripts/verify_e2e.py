@@ -221,20 +221,21 @@ def run_e2e_verification():
     assert res_p7.status_code == 422
     print("  --> PASSED: External P7 event rejected with HTTP 422.")
 
-    # 5. Stalled Watchdog & Analytics via C2 Scenario 5
-    print("\n[Step 10] Testing Watchdog Evaluation via C2 Scenario 5 (beacon_lost_agent_stall)...")
+    # 5. Hostile Run Watchdog & Analytics via gen_c2_traffic.py (run-02)
+    print("\n[Step 10] Testing Watchdog Evaluation via Hostile Operations (run-02)...")
     res_sc = client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": campaign, "run_id": run_id, "seed": 42},
+        "/api/v1/c2/runs/hostile/execute",
+        params={"campaign_id": campaign, "run_id": "run-02", "seed": 42, "evaluate_watchdogs": True},
     )
     assert res_sc.status_code == 200
-    time.sleep(1.1)
-
-    res_wd = client.post("/api/v1/watchdogs/trigger", params={"campaign_id": campaign, "run_id": run_id})
-    assert res_wd.status_code == 200
-    p7_events = res_wd.json()
-    assert len(p7_events) >= 1
-    print(f"  --> PASSED: Watchdogs triggered; generated {len(p7_events)} P7 event(s) ({p7_events[0]['type']}).")
+    wd_count = res_sc.json()["watchdog_events_emitted"]
+    assert wd_count >= 1
+    alerts_r2 = client.get(f"/api/v1/analytics/alerts?campaign_id={campaign}&run_id=run-02").json()
+    alert_types_r2 = {a["alert_type"] for a in alerts_r2.get("historical", [])}
+    assert {"task_failed", "connection_failed", "transfer_failed"}.issubset(alert_types_r2), (
+        f"Expected task/session/transfer failure alerts in run-02, got {alert_types_r2}"
+    )
+    print(f"  --> PASSED: Hostile Run executed; Watchdog emitted {wd_count} P7 stall event(s) and failure alerts {sorted(alert_types_r2)}.")
 
     # 6. Campaign & Run Isolation
     print("\n[Step 11] Verifying Campaign & Run Isolation...")

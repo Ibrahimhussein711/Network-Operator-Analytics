@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Loader2,
   RefreshCw,
+  HelpCircle,
 } from 'lucide-react';
 import { C2ModeResponse } from '../types';
 
@@ -23,6 +24,7 @@ interface HeaderProps {
   c2Mode: C2ModeResponse | null;
   onTriggerWatchdogs: () => Promise<void>;
   onRefresh: () => void;
+  onOpenGuide?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -38,6 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
   c2Mode,
   onTriggerWatchdogs,
   onRefresh,
+  onOpenGuide,
 }) => {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [notification, setNotification] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
@@ -201,6 +204,19 @@ export const Header: React.FC<HeaderProps> = ({
           {loadingAction === 'Watchdogs' ? <Loader2 size={13} className="animate-spin" /> : <Flame size={13} />}
           <span>Watchdogs</span>
         </button>
+
+        {onOpenGuide && (
+          <button
+            onClick={onOpenGuide}
+            aria-label="Open Demo Guide"
+            title="Two-Run Demo Guide"
+            className="glass-capsule"
+            style={{ cursor: 'pointer', color: '#93c5fd', fontWeight: 600 }}
+          >
+            <HelpCircle size={13} />
+            <span>Demo Guide</span>
+          </button>
+        )}
       </div>
 
       {/* Floating toast notification */}

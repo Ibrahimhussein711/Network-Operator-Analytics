@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
   Monitor,
@@ -13,12 +13,15 @@ import {
   Activity,
   Play,
 } from 'lucide-react';
-import { AnalyticsOverviewResponse, CommonEventEnvelope, AlertItem } from '../types';
+import { AnalyticsOverviewResponse, CommonEventEnvelope, AlertItem, TimelineResponse } from '../types';
+import { api } from '../services/api';
 
 interface OverviewPageProps {
   overview: AnalyticsOverviewResponse | null;
   recentEvents: CommonEventEnvelope[];
   activeAlerts: AlertItem[];
+  selectedCampaign?: string;
+  selectedRun?: string;
   onSelectEvent: (event: CommonEventEnvelope) => void;
   onNavigate: (page: any) => void;
 }
@@ -27,9 +30,28 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   overview,
   recentEvents,
   activeAlerts,
+  selectedCampaign,
+  selectedRun,
   onSelectEvent,
   onNavigate,
 }) => {
+  const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
+  const [hoveredBucket, setHoveredBucket] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getTimeline(selectedCampaign || undefined, selectedRun || undefined, 5)
+      .then((res) => {
+        if (active) setTimeline(res);
+      })
+      .catch(() => {
+        if (active) setTimeline(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedCampaign, selectedRun, overview?.total_events, activeAlerts.length]);
   // Real live telemetry values from backend (defaults to 0 when starting fresh)
   const totalEvents = overview?.total_events ?? 0;
   const activeAgents = overview?.entities.active_agents ?? 0;
@@ -164,21 +186,29 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
       {/* 2. OPTION 2 MIDDLE SECTION: 3 FROSTED PANELS */}
       <div className="overview-panels-grid">
-        {/* PANEL 1: ANALYTICS OVERVIEW (MULTI-LINE SPLINE CHART) */}
+        {/* PANEL 1: REAL TIME-BUCKETED TELEMETRY TIMELINE */}
         <div className="glass-card" style={{ display: 'flex', flexDirection: 'column' }}>
-          {/* Header & Legend */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              marginBottom: '16px',
+              flexWrap: 'wrap',
+              gap: '8px',
+              marginBottom: '12px',
             }}
           >
-            <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#ffffff' }}>
-              Analytics Overview
-            </h3>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', fontSize: '11px', fontWeight: 600 }}>
+            <div>
+              <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#ffffff' }}>
+                Telemetry Timeline
+              </h3>
+              {timeline && timeline.buckets.length > 0 && (
+                <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  {timeline.effective_bucket_sec}s buckets · {timeline.total_events} events · {timeline.alert_markers.length} alert markers
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '11px', fontWeight: 600, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#3a86ff' }} />
                 <span style={{ color: 'var(--text-muted)' }}>P4 C2</span>
@@ -191,12 +221,19 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00f5d4' }} />
                 <span style={{ color: 'var(--text-muted)' }}>P6 Exfil</span>
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#f59e0b' }} />
+                <span style={{ color: 'var(--text-muted)' }}>P7</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span style={{ width: '8px', height: '8px', transform: 'rotate(45deg)', background: '#ef4444' }} />
+                <span style={{ color: 'var(--text-muted)' }}>Alert</span>
+              </div>
             </div>
           </div>
 
-          {/* SVG Smooth Spline Chart */}
-          <div style={{ position: 'relative', width: '100%', height: '220px', marginTop: '10px' }}>
-            {!hasEvents ? (
+          <div style={{ position: 'relative', width: '100%', height: '220px', marginTop: '6px' }}>
+            {!hasEvents || !timeline || timeline.buckets.length === 0 ? (
               <div
                 style={{
                   height: '100%',
@@ -211,100 +248,129 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <Activity size={28} style={{ opacity: 0.4 }} />
                 <div style={{ fontSize: '13px', fontWeight: 500 }}>No telemetry stream recorded yet.</div>
                 <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  Use the header scenario injector above to start an operational stream.
+                  Navigate to C2 Operations to start Clean Operations or Hostile Operations.
                 </div>
               </div>
-            ) : (
-              <svg
-                viewBox="0 0 540 180"
-                style={{ width: '100%', height: '100%', overflow: 'visible' }}
-              >
-                <defs>
-                  <filter id="glow-line" x="-20%" y="-20%" width="140%" height="140%">
-                    <feGaussianBlur stdDeviation="2.5" result="blur" />
-                    <feComposite in="SourceGraphic" in2="blur" operator="over" />
-                  </filter>
-                </defs>
+            ) : (() => {
+              const buckets = timeline.buckets;
+              const maxY = Math.max(
+                4,
+                ...buckets.map((b) => Math.max(b.p4_c2, b.p5_shell, b.p6_exfil, b.p7_analytics, b.total))
+              );
+              const leftX = 38;
+              const rightX = 524;
+              const topY = 18;
+              const bottomY = 152;
+              const plotW = rightX - leftX;
+              const plotH = bottomY - topY;
+              const getX = (idx: number) =>
+                buckets.length === 1 ? leftX + plotW / 2 : leftX + (idx / (buckets.length - 1)) * plotW;
+              const getY = (val: number) => bottomY - (val / maxY) * plotH;
 
-                {/* Grid Lines & Y-Labels */}
-                {[
-                  { y: 20, label: '150' },
-                  { y: 65, label: '100' },
-                  { y: 110, label: '50' },
-                  { y: 155, label: '0' },
-                ].map((grid, idx) => (
-                  <g key={idx}>
-                    <text
-                      x="24"
-                      y={grid.y + 4}
-                      fill="#64748b"
-                      fontSize="10"
-                      fontFamily="JetBrains Mono, monospace"
-                      textAnchor="end"
+              const buildPoints = (key: 'p4_c2' | 'p5_shell' | 'p6_exfil' | 'p7_analytics') =>
+                buckets.map((b, i) => `${getX(i).toFixed(1)},${getY(b[key]).toFixed(1)}`).join(' ');
+
+              const yTicks = [maxY, Math.round(maxY * 0.66), Math.round(maxY * 0.33), 0];
+              const xTickIndices =
+                buckets.length <= 5
+                  ? buckets.map((_, i) => i)
+                  : [0, Math.floor((buckets.length - 1) * 0.25), Math.floor((buckets.length - 1) * 0.5), Math.floor((buckets.length - 1) * 0.75), buckets.length - 1];
+
+              const hovered = hoveredBucket !== null ? buckets[hoveredBucket] : null;
+              const hoveredAlerts = hoveredBucket !== null ? timeline.alert_markers.filter((m) => m.bucket_index === hoveredBucket) : [];
+
+              return (
+                <>
+                  <svg viewBox="0 0 540 180" style={{ width: '100%', height: '100%', overflow: 'visible' }}>
+                    {yTicks.map((val, idx) => {
+                      const y = getY(val);
+                      return (
+                        <g key={idx}>
+                          <text x="30" y={y + 3} fill="#64748b" fontSize="10" fontFamily="JetBrains Mono, monospace" textAnchor="end">
+                            {val}
+                          </text>
+                          <line x1={leftX} y1={y} x2={rightX} y2={y} stroke="rgba(255, 255, 255, 0.06)" strokeDasharray="4 4" />
+                        </g>
+                      );
+                    })}
+
+                    {xTickIndices.map((idx) => (
+                      <text
+                        key={idx}
+                        x={getX(idx)}
+                        y="172"
+                        fill="#64748b"
+                        fontSize="9"
+                        fontFamily="JetBrains Mono, monospace"
+                        textAnchor="middle"
+                      >
+                        {buckets[idx].label}
+                      </text>
+                    ))}
+
+                    <polyline fill="none" stroke="#3a86ff" strokeWidth="2.2" points={buildPoints('p4_c2')} />
+                    <polyline fill="none" stroke="#b5179e" strokeWidth="2.2" points={buildPoints('p5_shell')} />
+                    <polyline fill="none" stroke="#00f5d4" strokeWidth="2.2" points={buildPoints('p6_exfil')} />
+                    <polyline fill="none" stroke="#f59e0b" strokeWidth="1.8" strokeDasharray="3 2" points={buildPoints('p7_analytics')} />
+
+                    {buckets.map((b, i) => (
+                      <g key={b.bucket_index}>
+                        <circle cx={getX(i)} cy={getY(b.p4_c2)} r={hoveredBucket === i ? 4 : 2.2} fill="#3a86ff" />
+                        <circle cx={getX(i)} cy={getY(b.p5_shell)} r={hoveredBucket === i ? 4 : 2.2} fill="#b5179e" />
+                        <circle cx={getX(i)} cy={getY(b.p6_exfil)} r={hoveredBucket === i ? 4 : 2.2} fill="#00f5d4" />
+                        <rect
+                          x={getX(i) - Math.max(8, plotW / Math.max(buckets.length, 2) / 2)}
+                          y={topY}
+                          width={Math.max(16, plotW / Math.max(buckets.length, 2))}
+                          height={plotH}
+                          fill="transparent"
+                          style={{ cursor: 'crosshair' }}
+                          onMouseEnter={() => setHoveredBucket(i)}
+                          onMouseLeave={() => setHoveredBucket(null)}
+                        />
+                      </g>
+                    ))}
+
+                    {timeline.alert_markers.map((m, idx) => {
+                      const mx = getX(m.bucket_index);
+                      const my = topY + 6 + (idx % 3) * 10;
+                      const color = m.severity === 'critical' ? '#ef4444' : '#f59e0b';
+                      return (
+                        <g key={m.alert_id}>
+                          <line x1={mx} y1={topY} x2={mx} y2={bottomY} stroke={color} strokeOpacity="0.35" strokeDasharray="2 2" />
+                          <polygon points={`${mx},${my - 5} ${mx + 5},${my} ${mx},${my + 5} ${mx - 5},${my}`} fill={color} stroke="#0f172a" strokeWidth="1" />
+                        </g>
+                      );
+                    })}
+                  </svg>
+                  {hovered && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        top: 4,
+                        right: 8,
+                        background: 'rgba(15, 23, 42, 0.92)',
+                        border: '1px solid var(--border-glass-bright)',
+                        borderRadius: '8px',
+                        padding: '6px 10px',
+                        fontSize: '11px',
+                        pointerEvents: 'none',
+                      }}
                     >
-                      {grid.label}
-                    </text>
-                    <line
-                      x1="35"
-                      y1={grid.y}
-                      x2="530"
-                      y2={grid.y}
-                      stroke="rgba(255, 255, 255, 0.06)"
-                      strokeDasharray="4 4"
-                    />
-                  </g>
-                ))}
-
-                {/* X-Axis Labels */}
-                {[
-                  { x: 50, label: 'T-4' },
-                  { x: 165, label: 'T-3' },
-                  { x: 280, label: 'T-2' },
-                  { x: 395, label: 'T-1' },
-                  { x: 510, label: 'Now' },
-                ].map((tick, idx) => (
-                  <text
-                    key={idx}
-                    x={tick.x}
-                    y="175"
-                    fill="#64748b"
-                    fontSize="10"
-                    fontFamily="JetBrains Mono, monospace"
-                    textAnchor="middle"
-                  >
-                    {tick.label}
-                  </text>
-                ))}
-
-                {/* Dynamic Curves proportional to ingested event counts */}
-                {/* P4 Electric Blue Curve */}
-                <path
-                  d={`M 50 ${155 - Math.min(130, p4Count * 12)} C 110 130, 180 ${155 - Math.min(130, p4Count * 18)}, 280 ${155 - Math.min(130, p4Count * 22)} C 380 90, 450 ${155 - Math.min(130, p4Count * 25)}, 520 ${155 - Math.min(130, p4Count * 20)}`}
-                  fill="none"
-                  stroke="#3a86ff"
-                  strokeWidth="2.5"
-                  filter="url(#glow-line)"
-                />
-
-                {/* P5 Magenta Curve */}
-                <path
-                  d={`M 50 ${155 - Math.min(130, p5Count * 10)} C 130 140, 220 ${155 - Math.min(130, p5Count * 20)}, 310 ${155 - Math.min(130, p5Count * 15)} C 400 110, 470 ${155 - Math.min(130, p5Count * 24)}, 520 ${155 - Math.min(130, p5Count * 18)}`}
-                  fill="none"
-                  stroke="#b5179e"
-                  strokeWidth="2.5"
-                  filter="url(#glow-line)"
-                />
-
-                {/* P6 Cyan Curve */}
-                <path
-                  d={`M 50 ${155 - Math.min(130, p6Count * 8)} C 140 135, 230 ${155 - Math.min(130, p6Count * 16)}, 330 ${155 - Math.min(130, p6Count * 24)} C 420 85, 480 ${155 - Math.min(130, p6Count * 22)}, 520 ${155 - Math.min(130, p6Count * 25)}`}
-                  fill="none"
-                  stroke="#00f5d4"
-                  strokeWidth="2.5"
-                  filter="url(#glow-line)"
-                />
-              </svg>
-            )}
+                      <div style={{ fontWeight: 700, color: '#fff' }}>{hovered.label} ({hovered.total} events)</div>
+                      <div style={{ color: 'var(--text-muted)' }}>
+                        P4: {hovered.p4_c2} · P5: {hovered.p5_shell} · P6: {hovered.p6_exfil} · P7: {hovered.p7_analytics}
+                      </div>
+                      {hoveredAlerts.length > 0 && (
+                        <div style={{ color: '#fca5a5', marginTop: '2px' }}>
+                          Alerts: {hoveredAlerts.map((a) => `${a.alert_type} (${a.entity_id})`).join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -564,7 +630,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       <Activity size={24} style={{ opacity: 0.5 }} />
                       <div>No events captured in this scope.</div>
                       <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                        Select a scenario from the top bar to inject and visualize operational telemetry.
+                        Navigate to C2 Operations to run Clean Operations or Hostile Operations.
                       </div>
                     </div>
                   </td>

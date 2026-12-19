@@ -192,3 +192,32 @@ def test_terminal_state_immutability():
     res = state.process_event(late_ev)
     assert res == "IGNORED_TERMINAL_IMMUTABLE"
     assert state.status == "completed"  # Still completed, never reverted
+
+
+def test_session_and_transfer_failures_raise_deduplicated_scoped_alerts():
+    from adapters.c2_adapter import c2_payload_to_events
+    from engine.tracker import LifecycleTracker
+
+    tracker = LifecycleTracker()
+    raw_events = [
+        {"kind": "agent_registered", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "host_id": "h-1", "host_ip": "10.0.0.5"},
+        {"kind": "shell_requested", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "session_id": "sess-fail-1", "host_id": "h-1", "host_ip": "10.0.0.5", "c2_ip": "198.51.100.1", "c2_port": 443},
+        {"kind": "shell_failed", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "session_id": "sess-fail-1", "host_id": "h-1", "host_ip": "10.0.0.5", "c2_ip": "198.51.100.1", "c2_port": 443, "reason": "connection_refused"},
+        {"kind": "shell_failed", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "session_id": "sess-fail-1", "host_id": "h-1", "host_ip": "10.0.0.5", "c2_ip": "198.51.100.1", "c2_port": 443, "reason": "connection_refused"},
+        {"kind": "exfil_started", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "transfer_id": "tx-fail-1", "host_id": "h-1", "host_ip": "10.0.0.5", "c2_ip": "198.51.100.1", "c2_port": 53, "protocol": "dns", "total_size_bytes": 1000},
+        {"kind": "exfil_failed", "campaign_id": "camp-wp2", "run_id": "run-a", "agent_id": "ag-1", "transfer_id": "tx-fail-1", "host_id": "h-1", "host_ip": "10.0.0.5", "c2_ip": "198.51.100.1", "c2_port": 53, "protocol": "dns", "reason": "channel_blocked"},
+    ]
+    for env in c2_payload_to_events(raw_events, is_simulated=True):
+        tracker.process_event(env)
+
+    alerts_a = tracker.get_alerts(campaign_id="camp-wp2", run_id="run-a")
+    assert len(alerts_a) == 2
+    by_entity = {a.entity_id: a for a in alerts_a}
+    assert by_entity["sess-fail-1"].alert_type == "connection_failed"
+    assert by_entity["sess-fail-1"].severity == "critical"
+    assert by_entity["sess-fail-1"].current_status == "failed"
+    assert by_entity["tx-fail-1"].alert_type == "transfer_failed"
+    assert by_entity["tx-fail-1"].severity == "critical"
+    assert by_entity["tx-fail-1"].current_status == "failed"
+    # Isolated from other runs
+    assert tracker.get_alerts(campaign_id="camp-wp2", run_id="run-b") == []

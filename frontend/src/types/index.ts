@@ -20,11 +20,12 @@ export interface C2ModeResponse {
 }
 
 export interface C2ScenarioItem {
-  scenario_id: string;
+  profile: 'clean' | 'hostile' | string;
+  run_id: string;
   name: string;
   description: string;
-  expected_outcome: string;
-  triggers_watchdog: boolean;
+  scenario_id?: string;
+  expected_outcome?: string;
 }
 
 export interface C2ScenariosResponse {
@@ -34,19 +35,89 @@ export interface C2ScenariosResponse {
 
 export interface C2ScenarioRunResponse {
   status: string;
+  profile: string;
   scenario_id: string;
   scenario_name: string;
   campaign_id: string;
   run_id: string;
-  path?: 'recovery' | 'timeout' | null;
+  run_name?: string | null;
+  final_outcome?: string | null;
   is_simulated: boolean;
   provenance: ProvenanceType;
-  triggers_watchdog: boolean;
   watchdog_events_emitted?: number;
   total_submitted: number;
   accepted_count: number;
   deduplicated_count: number;
   failed_count: number;
+}
+
+export type CampaignStatus = 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';
+export type RunStatus = 'CREATED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+
+export interface CampaignSummaryItem {
+  campaign_id: string;
+  name: string;
+  description?: string | null;
+  created_at: string;
+  updated_at: string;
+  status: CampaignStatus;
+  is_legacy: boolean;
+  run_count: number;
+  event_count: number;
+  agent_count: number;
+  active_alerts: number;
+  completed_runs: number;
+  failed_runs: number;
+  metadata: Record<string, any>;
+}
+
+export interface RunSummaryItem {
+  run_id: string;
+  campaign_id: string;
+  scenario_id?: string | null;
+  scenario_name?: string | null;
+  run_name?: string | null;
+  status: RunStatus;
+  started_at: string;
+  completed_at?: string | null;
+  config_snapshot: Record<string, any>;
+  final_outcome?: string | null;
+  is_legacy: boolean;
+  event_count: number;
+  agent_count: number;
+  task_count: number;
+  alert_count: number;
+  metadata: Record<string, any>;
+}
+
+export interface RunDetailResponse {
+  run: RunSummaryItem;
+  events: CommonEventEnvelope[];
+  entities: Array<{
+    entity_id: string;
+    entity_type: string;
+    parent_id?: string | null;
+    current_status: string;
+    is_terminal: boolean;
+    is_stalled: boolean;
+    bytes_transferred_total: number;
+    event_count: number;
+    first_seen_ts: string;
+    last_seen_ts: string;
+  }>;
+  alerts: Array<{
+    alert_id: string;
+    alert_type: string;
+    severity: string;
+    entity_id: string;
+    current_status: string;
+    is_recovered: boolean;
+    is_timeout: boolean;
+    first_detected_at: string;
+    recovered_at?: string | null;
+    timeout_at?: string | null;
+    message: string;
+  }>;
 }
 
 export interface HostInfo {
@@ -216,6 +287,15 @@ export interface RunMetrics {
   bytes_transferred: number;
   duration_sec?: number | null;
   provenance_summary?: ProvenanceSummary;
+  unique_agents?: number;
+  tasks_completed?: number;
+  tasks_failed?: number;
+  agent_outcomes?: Record<string, number>;
+  beacon_misses?: number;
+  timeouts?: number;
+  mean_time_to_recovery_sec?: number | null;
+  mttr_note?: string;
+  host_count?: number;
 }
 
 export interface RunComparisonResponse {
@@ -311,4 +391,40 @@ export interface AttackTopologyResponse {
   };
   nodes: TopologyNode[];
   edges: TopologyEdge[];
+}
+
+export interface TimelineBucket {
+  bucket_index: number;
+  start_ts: string;
+  end_ts: string;
+  label: string;
+  total: number;
+  p4_c2: number;
+  p5_shell: number;
+  p6_exfil: number;
+  p7_analytics: number;
+}
+
+export interface TimelineAlertMarker {
+  alert_id: string;
+  alert_type: string;
+  severity: string;
+  entity_id: string;
+  entity_type: string;
+  current_status: string;
+  ts: string;
+  bucket_index: number;
+  message: string;
+}
+
+export interface TimelineResponse {
+  campaign_id?: string | null;
+  run_id?: string | null;
+  bucket_sec: number;
+  effective_bucket_sec: number;
+  start_ts?: string | null;
+  end_ts?: string | null;
+  total_events: number;
+  buckets: TimelineBucket[];
+  alert_markers: TimelineAlertMarker[];
 }

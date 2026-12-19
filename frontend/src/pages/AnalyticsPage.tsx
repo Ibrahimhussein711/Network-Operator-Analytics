@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { PieChart, Activity, Zap, Shield, Layers } from 'lucide-react';
+import { PieChart, Activity, Zap, Shield, Layers, AlertTriangle, Terminal, UploadCloud, Cpu } from 'lucide-react';
 import {
+  AlertsResponse,
   AnalyticsOverviewResponse,
   AttackTopologyResponse,
   EntitySummary,
@@ -12,6 +13,7 @@ import { TopologyGraph } from '../components/TopologyGraph';
 interface AnalyticsPageProps {
   overview: AnalyticsOverviewResponse | null;
   entities: EntitySummary[];
+  alertsData?: AlertsResponse | null;
   selectedCampaign?: string;
   selectedRun?: string;
 }
@@ -35,24 +37,31 @@ const STATUS_DOTS: Record<string, string> = {
 export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
   overview,
   entities,
+  alertsData,
   selectedCampaign,
   selectedRun,
 }) => {
   const [mitre, setMitre] = useState<MitreMatrixResponse | null>(null);
   const [topology, setTopology] = useState<AttackTopologyResponse | null>(null);
   const [loadingIntel, setLoadingIntel] = useState(false);
+  const [intelError, setIntelError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoadingIntel(true);
+    setIntelError(null);
     Promise.allSettled([
       api.getMitreMatrix(selectedCampaign || undefined, selectedRun || undefined),
       api.getTopology(selectedCampaign || undefined, selectedRun || undefined),
     ])
       .then(([mitreRes, topoRes]) => {
         if (!active) return;
+        const errors: string[] = [];
         if (mitreRes.status === 'fulfilled') setMitre(mitreRes.value);
+        else errors.push(`MITRE: ${mitreRes.reason?.message || 'Failed to load'}`);
         if (topoRes.status === 'fulfilled') setTopology(topoRes.value);
+        else errors.push(`Topology: ${topoRes.reason?.message || 'Failed to load'}`);
+        if (errors.length > 0) setIntelError(errors.join(' · '));
       })
       .finally(() => {
         if (active) setLoadingIntel(false);
@@ -74,13 +83,210 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({
     return acc;
   }, {});
 
+  const agents = entities.filter((e) => e.entity_type === 'agent');
+  const tasks = entities.filter((e) => e.entity_type === 'task');
+  const sessions = entities.filter((e) => e.entity_type === 'session');
+  const transfers = entities.filter((e) => e.entity_type === 'transfer');
+
+  const countBy = (list: EntitySummary[], statuses: string[]) =>
+    list.filter((e) => statuses.includes(e.current_status)).length;
+
+  const activeAlerts = alertsData?.total_active ?? 0;
+  const resolvedAlerts = alertsData?.total_resolved ?? 0;
+  const historicalAlerts = alertsData?.total_historical ?? 0;
+
   return (
     <div className="page-container">
-      <div style={{ marginBottom: '24px' }}>
-        <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Operational Analytics & Attack Intelligence</h2>
-        <p style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '4px' }}>
-          MITRE ATT&CK coverage matrix, host pivot topology, telemetry distribution, and entity lifecycle metrics.
-        </p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '20px' }}>
+        <div>
+          <h2 style={{ fontSize: '20px', fontWeight: 800 }}>Operational Analytics & Attack Intelligence</h2>
+          <p style={{ color: 'var(--text-muted)', fontSize: '13px', marginTop: '4px' }}>
+            MITRE ATT&CK coverage matrix, host pivot topology, lifecycle breakdowns, and telemetry distribution.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <span className="badge info">
+            Campaign: {selectedCampaign || 'All'}
+          </span>
+          <span className="badge">
+            Run: {selectedRun || 'All'}
+          </span>
+        </div>
+      </div>
+
+      {intelError && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: '20px',
+            borderColor: 'rgba(239, 68, 68, 0.35)',
+            background: 'rgba(239, 68, 68, 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            color: '#fca5a5',
+            fontSize: '13px',
+          }}
+        >
+          <AlertTriangle size={16} color="#ef4444" />
+          <span>Partial intelligence load failure: {intelError}</span>
+        </div>
+      )}
+
+      {/* 0) Operational KPIs & Lifecycle Breakdowns (computed strictly from backend state) */}
+      <div className="kpi-grid" style={{ marginBottom: '20px' }}>
+        <div className="kpi-card">
+          <span className="kpi-label">Total Events</span>
+          <span className="kpi-value">{totalEvents}</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Active Agents</span>
+          <span className="kpi-value" style={{ color: 'var(--accent-green)' }}>
+            {countBy(agents, ['running'])} / {agents.length}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Completed Tasks</span>
+          <span className="kpi-value" style={{ color: 'var(--accent-blue)' }}>
+            {countBy(tasks, ['completed'])} / {tasks.length}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Failed / Stalled</span>
+          <span className="kpi-value" style={{ color: 'var(--accent-amber)' }}>
+            {entities.filter((e) => e.is_stalled || ['failed', 'timeout', 'stalled'].includes(e.current_status)).length}
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Watchdog Alerts</span>
+          <span className="kpi-value" style={{ color: activeAlerts > 0 ? 'var(--accent-red)' : 'var(--text-primary)' }}>
+            {activeAlerts} active
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Exfiltrated Bytes</span>
+          <span className="kpi-value" style={{ color: 'var(--accent-purple)' }}>
+            {totalExfilBytes.toLocaleString()} B
+          </span>
+        </div>
+      </div>
+
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+          gap: '16px',
+          marginBottom: '24px',
+        }}
+      >
+        {/* Task Lifecycle Card */}
+        <div className="card" style={{ padding: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+            <Layers size={15} color="var(--accent-blue)" />
+            <h3 style={{ fontSize: '13px', fontWeight: 700 }}>Task Lifecycle</h3>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Total Tasks</span>
+              <span style={{ fontWeight: 700 }}>{tasks.length}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Completed</span>
+              <span style={{ color: 'var(--accent-blue)', fontWeight: 700 }}>{countBy(tasks, ['completed'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Running / Pending</span>
+              <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{countBy(tasks, ['running', 'pending'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Failed / Stalled</span>
+              <span style={{ color: 'var(--accent-red)', fontWeight: 700 }}>{countBy(tasks, ['failed', 'stalled', 'timeout'])}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Shell Sessions Card */}
+        <div className="card" style={{ padding: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+            <Terminal size={15} color="var(--accent-purple)" />
+            <h3 style={{ fontSize: '13px', fontWeight: 700 }}>Shell Sessions</h3>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Total Sessions</span>
+              <span style={{ fontWeight: 700 }}>{sessions.length}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Active / Established</span>
+              <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{countBy(sessions, ['running', 'pending'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Closed</span>
+              <span style={{ color: 'var(--accent-blue)', fontWeight: 700 }}>{countBy(sessions, ['completed'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Failed / Stalled</span>
+              <span style={{ color: 'var(--accent-red)', fontWeight: 700 }}>{countBy(sessions, ['failed', 'stalled', 'timeout'])}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Exfiltration Transfers Card */}
+        <div className="card" style={{ padding: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+            <UploadCloud size={15} color="var(--accent-cyan)" />
+            <h3 style={{ fontSize: '13px', fontWeight: 700 }}>Exfiltration Transfers</h3>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Total Transfers</span>
+              <span style={{ fontWeight: 700 }}>{transfers.length}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Completed</span>
+              <span style={{ color: 'var(--accent-blue)', fontWeight: 700 }}>{countBy(transfers, ['completed'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>In Progress</span>
+              <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{countBy(transfers, ['running', 'pending'])}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Failed / Stalled</span>
+              <span style={{ color: 'var(--accent-red)', fontWeight: 700 }}>{countBy(transfers, ['failed', 'stalled', 'timeout'])}</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Agent Activity & Watchdog Alerts Card */}
+        <div className="card" style={{ padding: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
+            <Cpu size={15} color="var(--accent-amber)" />
+            <h3 style={{ fontSize: '13px', fontWeight: 700 }}>Agents & Watchdog</h3>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Agents (Active / Stopped)</span>
+              <span style={{ fontWeight: 700 }}>
+                {countBy(agents, ['running'])} / {countBy(agents, ['completed'])}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Stalled / Timed Out</span>
+              <span style={{ color: 'var(--accent-amber)', fontWeight: 700 }}>
+                {countBy(agents, ['stalled'])} / {countBy(agents, ['timeout'])}
+              </span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Active Alerts</span>
+              <span style={{ color: activeAlerts > 0 ? 'var(--accent-red)' : 'var(--text-primary)', fontWeight: 700 }}>{activeAlerts}</span>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span style={{ color: 'var(--text-muted)' }}>Resolved / Historical</span>
+              <span style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{resolvedAlerts} / {historicalAlerts}</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* 1) Attack & Pivot Topology Graph */}

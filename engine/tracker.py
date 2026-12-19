@@ -204,7 +204,7 @@ class LifecycleTracker:
                         is_simulated=ev_simulated,
                         provenance=ev_provenance,
                     )
-                elif event.type in {"task_failed", "agent_failed"}:
+                elif event.type in {"task_failed", "agent_failed", "connection_failed", "transfer_failed"}:
                     self._handle_failure_alert(event, entity_type, ev_simulated, ev_provenance)
 
                 return state
@@ -261,7 +261,7 @@ class LifecycleTracker:
 
                 if event_status == StatusEnum.TIMEOUT.value or event.type == "timeout_expired":
                     self._handle_timeout_alert(event, entity_type)
-                elif event.type in {"task_failed", "agent_failed"}:
+                elif event.type in {"task_failed", "agent_failed", "connection_failed", "transfer_failed"}:
                     self._handle_failure_alert(event, entity_type, state.is_simulated, state.provenance)
                 return state
 
@@ -376,7 +376,13 @@ class LifecycleTracker:
     ) -> None:
         """Transitions any active stall alert on the failed entity or records a dedicated failure alert."""
         parent_info = f" (agent {event.correlation.parent_id})" if event.correlation.parent_id else ""
-        label = "Agent" if entity_type == "agent" else "Task"
+        label_map = {
+            "agent": "Agent",
+            "task": "Task",
+            "session": "Session",
+            "transfer": "Transfer",
+        }
+        label = label_map.get(entity_type, entity_type.capitalize())
         msg = f"{label} {event.correlation.entity_id}{parent_info} failed ({event.type})."
 
         for a in self._alerts:

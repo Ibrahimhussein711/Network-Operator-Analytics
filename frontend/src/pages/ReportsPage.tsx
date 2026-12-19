@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { FileText, Download, Shield, Server } from 'lucide-react';
+import { FileText, Download, Shield, Server, Printer, AlertTriangle, Clock, GitCompare } from 'lucide-react';
 import { api } from '../services/api';
 import {
+  AlertsResponse,
   AttackTopologyResponse,
   CampaignReportResponse,
   MitreMatrixResponse,
+  RunComparisonResponse,
+  TimelineResponse,
 } from '../types';
 
 interface ReportsPageProps {
@@ -21,6 +24,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [report, setReport] = useState<CampaignReportResponse | null>(null);
   const [mitre, setMitre] = useState<MitreMatrixResponse | null>(null);
   const [topology, setTopology] = useState<AttackTopologyResponse | null>(null);
+  const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
+  const [alerts, setAlerts] = useState<AlertsResponse | null>(null);
+  const [comparison, setComparison] = useState<RunComparisonResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -29,20 +35,32 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     try {
       setLoading(true);
       setError(null);
-      const [reportRes, mitreRes, topoRes] = await Promise.allSettled([
+      const [reportRes, mitreRes, topoRes, tlRes, alertsRes] = await Promise.allSettled([
         api.getCampaignReport(camp),
         api.getMitreMatrix(camp),
         api.getTopology(camp),
+        api.getTimeline(camp, undefined, 5),
+        api.getAlerts(camp),
       ]);
 
       if (reportRes.status === 'fulfilled') {
         setReport(reportRes.value);
+        const runs = reportRes.value.runs || [];
+        const pairA = runs.includes('run-01') ? 'run-01' : runs[0];
+        const pairB = runs.includes('run-02') ? 'run-02' : runs.find((r) => r !== pairA);
+        if (pairA && pairB) {
+          api.compareRuns(camp, pairA, pairB).then(setComparison).catch(() => setComparison(null));
+        } else {
+          setComparison(null);
+        }
       } else {
         throw reportRes.reason;
       }
 
       setMitre(mitreRes.status === 'fulfilled' ? mitreRes.value : null);
       setTopology(topoRes.status === 'fulfilled' ? topoRes.value : null);
+      setTimeline(tlRes.status === 'fulfilled' ? tlRes.value : null);
+      setAlerts(alertsRes.status === 'fulfilled' ? alertsRes.value : null);
     } catch (e: any) {
       setError(e?.message || 'Failed to generate campaign report');
     } finally {
@@ -57,6 +75,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       setReport(null);
       setMitre(null);
       setTopology(null);
+      setTimeline(null);
+      setAlerts(null);
+      setComparison(null);
     }
   }, [selectedCampaign]);
 
@@ -76,9 +97,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         simulated: simCount,
         verified_external: verifiedCount,
         unverified_external: unverifiedCount,
+        notice: simCount > 0 ? 'SIMULATED DATA INCLUDED' : 'EXTERNAL DATA',
       },
       mitre_matrix: mitre,
       attack_topology: topology,
+      timeline,
+      alerts,
+      run_comparison: comparison,
     };
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -187,6 +212,40 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       });
     }
 
+    lines.push(``, `## Timeline Summary`, ``);
+    if (!timeline || timeline.buckets.length === 0) {
+      lines.push(`_No timeline buckets recorded._`);
+    } else {
+      lines.push(`- Window: ${timeline.start_ts} → ${timeline.end_ts} (${timeline.effective_bucket_sec}s buckets, ${timeline.total_events} events, ${timeline.alert_markers.length} alert markers)`);
+    }
+
+    const allAlerts = [...(alerts?.active || []), ...(alerts?.resolved || []), ...(alerts?.historical || [])];
+    lines.push(``, `## Alerts (${allAlerts.length})`, ``);
+    if (allAlerts.length === 0) {
+      lines.push(`_No alerts raised in this campaign._`);
+    } else {
+      lines.push(`| Alert Type | Severity | Entity | Run | Status | Message |`);
+      lines.push(`| --- | --- | --- | --- | --- | --- |`);
+      allAlerts.forEach((a) => {
+        lines.push(`| ${a.alert_type} | ${a.severity} | \`${a.entity_id}\` | ${a.run_id} | ${a.current_status} | ${a.message} |`);
+      });
+    }
+
+    if (comparison) {
+      lines.push(
+        ``,
+        `## Run Comparison (${comparison.run_a.run_id} vs ${comparison.run_b.run_id})`,
+        ``,
+        `| Metric | ${comparison.run_a.run_id} | ${comparison.run_b.run_id} |`,
+        `| --- | ---: | ---: |`,
+        `| Total Events | ${comparison.run_a.total_events} | ${comparison.run_b.total_events} |`,
+        `| Tasks Completed | ${comparison.run_a.tasks_completed} | ${comparison.run_b.tasks_completed} |`,
+        `| Tasks Failed | ${comparison.run_a.tasks_failed} | ${comparison.run_b.tasks_failed} |`,
+        `| Total Alerts | ${comparison.run_a.total_alerts} | ${comparison.run_b.total_alerts} |`,
+        `| Bytes Transferred | ${comparison.run_a.bytes_transferred} B | ${comparison.run_b.bytes_transferred} B |`
+      );
+    }
+
     lines.push(``, `## Entity Final Lifecycles`, ``);
     lines.push(`| Entity ID | Type | Parent ID | Run | Status | Provenance | Bytes | Events |`);
     lines.push(`| --- | --- | --- | --- | --- | --- | ---: | ---: |`);
@@ -227,7 +286,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         {report && (
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <div className="no-print" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
             <button className="btn btn-primary" onClick={exportMarkdown}>
               <Download size={14} />
               <span>Export Markdown (.md)</span>
@@ -240,12 +299,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <Download size={14} />
               <span>Export Entities CSV</span>
             </button>
+            <button className="btn btn-outline" onClick={() => window.print()} aria-label="Print report to PDF">
+              <Printer size={14} />
+              <span>Print / PDF</span>
+            </button>
           </div>
         )}
       </div>
 
       {/* Campaign Selector Banner */}
       <div
+        className="no-print"
         style={{
           background: 'var(--bg-card)',
           border: '1px solid var(--border)',
@@ -293,6 +357,28 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </button>
         )}
       </div>
+
+      {report && simCount > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: '18px',
+            borderColor: 'rgba(245, 158, 11, 0.45)',
+            background: 'rgba(245, 158, 11, 0.08)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '12px',
+            color: '#fde68a',
+          }}
+        >
+          <AlertTriangle size={16} color="#f59e0b" />
+          <span>
+            <strong>SIMULATED DATA NOTICE:</strong> This report contains {simCount} synthetic/simulated event(s) generated for testing and demonstration ({verifiedCount} verified external, {unverifiedCount} unverified external).
+          </span>
+        </div>
+      )}
 
       {error && (
         <div
@@ -502,6 +588,69 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Timeline & Alerts Summary */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+            <div className="card">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '15px', marginBottom: '10px' }}>
+                <Clock size={16} color="var(--accent-blue)" />
+                <span>Campaign Timeline Summary</span>
+              </div>
+              {timeline && timeline.buckets.length > 0 ? (
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div>Window: <span className="font-mono">{new Date(timeline.start_ts!).toLocaleTimeString()}</span> → <span className="font-mono">{new Date(timeline.end_ts!).toLocaleTimeString()}</span></div>
+                  <div>Buckets: <strong>{timeline.buckets.length}</strong> ({timeline.effective_bucket_sec}s each) · Total Events: <strong>{timeline.total_events}</strong></div>
+                  <div>Alert Markers: <strong>{timeline.alert_markers.length}</strong></div>
+                </div>
+              ) : (
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>No timeline events recorded.</div>
+              )}
+            </div>
+
+            <div className="card">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '15px', marginBottom: '10px' }}>
+                <AlertTriangle size={16} color="var(--accent-amber)" />
+                <span>Alerts ({(alerts?.total_active || 0) + (alerts?.total_resolved || 0) + (alerts?.total_historical || 0)})</span>
+              </div>
+              {alerts ? (
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+                  <span>Active: <strong style={{ color: '#fca5a5' }}>{alerts.total_active}</strong></span>
+                  <span>Resolved: <strong style={{ color: '#34d399' }}>{alerts.total_resolved}</strong></span>
+                  <span>Historical / Failed: <strong style={{ color: '#fbbf24' }}>{alerts.total_historical}</strong></span>
+                </div>
+              ) : (
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>No alert data available.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Run-01 vs Run-02 Comparison */}
+          {comparison && (
+            <div className="card">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700, fontSize: '15px', marginBottom: '12px' }}>
+                <GitCompare size={16} color="var(--accent-purple)" />
+                <span>Run Comparison: {comparison.run_a.run_id} vs {comparison.run_b.run_id}</span>
+              </div>
+              <div className="table-container">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Metric</th>
+                      <th>{comparison.run_a.run_id}</th>
+                      <th>{comparison.run_b.run_id}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>Total Events</td><td>{comparison.run_a.total_events}</td><td>{comparison.run_b.total_events}</td></tr>
+                    <tr><td>Tasks Completed</td><td>{comparison.run_a.tasks_completed}</td><td>{comparison.run_b.tasks_completed}</td></tr>
+                    <tr><td>Tasks Failed</td><td>{comparison.run_a.tasks_failed}</td><td>{comparison.run_b.tasks_failed}</td></tr>
+                    <tr><td>Total Alerts</td><td>{comparison.run_a.total_alerts}</td><td>{comparison.run_b.total_alerts}</td></tr>
+                    <tr><td>Bytes Transferred</td><td>{comparison.run_a.bytes_transferred.toLocaleString()} B</td><td>{comparison.run_b.bytes_transferred.toLocaleString()} B</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

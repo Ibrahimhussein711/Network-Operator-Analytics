@@ -7,8 +7,8 @@ from contextlib import asynccontextmanager
 import logging
 import mimetypes
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.config import IngestionSettings, settings
@@ -18,7 +18,7 @@ from api.dependencies import (
     get_settings,
     get_watchdog_engine,
 )
-from api.routes import analytics_router, c2_router, events_router, health_router
+from api.routes import analytics_router, c2_router, campaigns_router, events_router, health_router
 from api.ws import live_stream, router as ws_router
 
 logger = logging.getLogger("p7.watchdog")
@@ -94,6 +94,28 @@ def create_app(app_settings: IngestionSettings = settings) -> FastAPI:
         lifespan=lifespan,
     )
 
+    max_body_bytes = 5 * 1024 * 1024  # 5 MiB request size limit
+
+    @app.middleware("http")
+    async def limit_request_size(request: Request, call_next):
+        content_length = request.headers.get("content-length")
+        if content_length:
+            try:
+                if int(content_length) > max_body_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content={
+                            "error": "PAYLOAD_TOO_LARGE",
+                            "message": f"Request body exceeds maximum allowed size of {max_body_bytes} bytes.",
+                        },
+                    )
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={"error": "INVALID_CONTENT_LENGTH", "message": "Invalid Content-Length header."},
+                )
+        return await call_next(request)
+
     # Allow custom app_settings to take effect in dependency injection
     app.dependency_overrides[get_settings] = lambda: app_settings
 
@@ -101,6 +123,7 @@ def create_app(app_settings: IngestionSettings = settings) -> FastAPI:
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
     app.include_router(c2_router, prefix="/api/v1")
+    app.include_router(campaigns_router, prefix="/api/v1")
     app.include_router(analytics_router, prefix="/api/v1")
     app.include_router(ws_router, prefix="/api/v1")
 

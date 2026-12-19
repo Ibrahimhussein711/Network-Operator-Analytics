@@ -13,66 +13,22 @@ from typing import Any, Dict, Iterable, List, Optional
 from models.envelope import CommonEventEnvelope
 from .normalizer import NormalizationError, normalize_external_event
 
-_KIND_TO_CANONICAL_TYPE: Dict[str, str] = {
-    # P4 C2 native events
-    "agent_registered": "agent_registered",
-    "register": "agent_registered",
-    "beacon_checkin": "beacon_checkin",
-    "checkin": "beacon_checkin",
-    "beacon": "beacon_checkin",
-    # Optional/synthetic agent lifecycle events (not verified P4 protocol)
-    "agent_stopped": "agent_stopped",
-    "stopped": "agent_stopped",
-    "agent_shutdown": "agent_stopped",
-    "agent_failed": "agent_failed",
-    "agent_error": "agent_failed",
-    "task_started": "task_started",
-    "task_dispatched": "task_started",
-    "task_progress": "task_progress",
-    "task_completed": "task_completed",
-    "task_result": "task_completed",
-    "task_failed": "task_failed",
-    # C2-relayed P5 Shell capabilities
-    "shell_requested": "connection_requested",
-    "connection_requested": "connection_requested",
-    "shell_established": "connection_established",
-    "connection_established": "connection_established",
-    "shell_activity": "session_activity",
-    "session_activity": "session_activity",
-    "shell_closed": "session_closed",
-    "session_closed": "session_closed",
-    "shell_failed": "connection_failed",
-    "connection_failed": "connection_failed",
-    # C2-relayed P6 Exfiltration capabilities
-    "exfil_started": "transfer_started",
-    "transfer_started": "transfer_started",
-    "exfil_progress": "transfer_progress",
-    "transfer_progress": "transfer_progress",
-    "exfil_completed": "transfer_completed",
-    "transfer_completed": "transfer_completed",
-    "exfil_failed": "transfer_failed",
-    "transfer_failed": "transfer_failed",
-}
+DEFAULT_MAPPING_PATH = Path(__file__).resolve().parent / "c2_field_mapping.json"
 
-_SOURCE_BY_CANONICAL_TYPE: Dict[str, str] = {
-    "agent_registered": "p4_c2",
-    "beacon_checkin": "p4_c2",
-    "agent_stopped": "p4_c2",
-    "agent_failed": "p4_c2",
-    "task_started": "p4_c2",
-    "task_progress": "p4_c2",
-    "task_completed": "p4_c2",
-    "task_failed": "p4_c2",
-    "connection_requested": "p5_shell",
-    "connection_established": "p5_shell",
-    "session_activity": "p5_shell",
-    "session_closed": "p5_shell",
-    "connection_failed": "p5_shell",
-    "transfer_started": "p6_exfil",
-    "transfer_progress": "p6_exfil",
-    "transfer_completed": "p6_exfil",
-    "transfer_failed": "p6_exfil",
-}
+
+def load_c2_field_mapping(mapping_path: Optional[Path] = None) -> tuple[Dict[str, str], Dict[str, str]]:
+    """Loads C2 kind-to-canonical-type and canonical-type-to-source mappings from JSON config."""
+    target = mapping_path or DEFAULT_MAPPING_PATH
+    with open(target, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    kind_map = dict(data.get("kind_to_canonical_type") or {})
+    source_map = dict(data.get("source_by_canonical_type") or {})
+    if not kind_map or not source_map:
+        raise ValueError(f"Invalid C2 field mapping file: {target}")
+    return kind_map, source_map
+
+
+_KIND_TO_CANONICAL_TYPE, _SOURCE_BY_CANONICAL_TYPE = load_c2_field_mapping()
 
 
 def c2_record_to_envelope(

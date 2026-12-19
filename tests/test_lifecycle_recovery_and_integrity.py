@@ -23,7 +23,28 @@ from api.dependencies import (
 )
 from engine.clock import VirtualClock
 from engine.watchdog import WatchdogEngine
-from synthetic.c2_scenarios import build_beacon_recovery_event
+
+
+def _beacon_payload(campaign_id: str, run_id: str, agent_id: str, ts: datetime, counter: int = 2) -> dict:
+    return {
+        "event_id": str(uuid4()),
+        "kind": "beacon_checkin",
+        "campaign_id": campaign_id,
+        "run_id": run_id,
+        "ts": ts.isoformat().replace("+00:00", "Z"),
+        "c2_server_id": "lab-c2-01",
+        "agent_id": agent_id,
+        "host_id": "ws-01",
+        "host_ip": "10.30.10.15",
+        "host_role": "target",
+        "c2_ip": "198.51.100.10",
+        "c2_port": 443,
+        "channel": "https",
+        "beacon_counter": counter,
+        "latency_ms": 25,
+        "timeout_sec": 30,
+        "is_simulated": True,
+    }
 
 
 @pytest.fixture
@@ -57,20 +78,19 @@ def _ingest_c2(client: TestClient, payload: dict):
 def test_normal_scenario_ends_with_agent_stopped_and_never_stalls(env):
     client, repo, tracker, engine, clock = env
     res = client.post(
-        "/api/v1/c2/scenarios/normal_c2_lifecycle/run",
+        "/api/v1/c2/runs/clean/execute",
         params={"campaign_id": "norm-stop-01", "run_id": "run-01", "seed": 42},
     )
     assert res.status_code == 200
-    assert res.json()["accepted_count"] == 6
+    assert res.json()["final_outcome"] == "SUCCESS"
 
     entities = tracker.get_entities_for_run("norm-stop-01", "run-01")
-    agent = next(e for e in entities if e.entity_type == "agent")
-    task = next(e for e in entities if e.entity_type == "task")
-    assert task.current_status == "completed"
-    assert task.is_terminal is True
-    assert agent.current_status == "completed"
-    assert agent.is_terminal is True
-    assert agent.timeout_sec is None
+    agents = [e for e in entities if e.entity_type == "agent"]
+    tasks = [e for e in entities if e.entity_type == "task"]
+    assert len(agents) == 3
+    assert len(tasks) == 9
+    assert all(t.current_status == "completed" and t.is_terminal is True for t in tasks)
+    assert all(a.current_status == "completed" and a.is_terminal is True and a.timeout_sec is None for a in agents)
 
     # Advance clock well past timeout -> watchdog must NOT emit beacon_missed or timeout_expired
     clock.advance(500)
@@ -157,12 +177,12 @@ def test_session_and_transfer_stalls_or_closures_do_not_fail_parent_agent(env):
 def test_beacon_lost_path_a_temporary_disconnection_and_recovery(env):
     client, repo, tracker, engine, clock = env
     camp, run = "stall-path-a", "run-01"
-    res = client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": camp, "run_id": run, "seed": 11},
-    )
-    assert res.status_code == 200
-    agent = next(e for e in tracker.get_entities_for_run(camp, run) if e.entity_type == "agent")
+    _ingest_c2(client, {
+        "kind": "agent_registered", "campaign_id": camp, "run_id": run,
+        "ts": clock.now().isoformat().replace("+00:00", "Z"),
+        "agent_id": "ag-rec-1", "host_id": "ws-01", "host_ip": "10.30.10.15", "timeout_sec": 1, "is_simulated": True,
+    })
+    agent = tracker.get_entity(camp, run, "ag-rec-1")
 
     # 1. ACTIVE -> STALLED
     clock.advance(2)
@@ -176,13 +196,7 @@ def test_beacon_lost_path_a_temporary_disconnection_and_recovery(env):
 
     # 2. Fresh valid beacon before grace expiry -> STALLED -> ACTIVE, alert RESOLVED
     clock.advance(0.5)
-    rec_payload = build_beacon_recovery_event(
-        campaign_id=camp,
-        run_id=run,
-        agent_id=agent.entity_id,
-        ts=clock.now(),
-        seed=11,
-    )
+    rec_payload = _beacon_payload(camp, run, agent.entity_id, ts=clock.now())
     rec_res = _ingest_c2(client, rec_payload)
     assert rec_res.status_code == 200
     assert rec_res.json()["accepted_count"] == 1
@@ -206,11 +220,11 @@ def test_beacon_lost_path_a_temporary_disconnection_and_recovery(env):
 def test_beacon_lost_path_b_permanent_disconnection_and_terminal_immutability(env):
     client, repo, tracker, engine, clock = env
     camp, run = "stall-path-b", "run-01"
-    client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": camp, "run_id": run, "seed": 22},
-    )
-    agent = next(e for e in tracker.get_entities_for_run(camp, run) if e.entity_type == "agent")
+    _ingest_c2(client, {
+        "kind": "agent_registered", "campaign_id": camp, "run_id": run,
+        "agent_id": "ag-to-1", "host_id": "ws-01", "host_ip": "10.30.10.15", "timeout_sec": 1, "is_simulated": True,
+    })
+    agent = tracker.get_entity(camp, run, "ag-to-1")
 
     # Stall
     clock.advance(2)
@@ -227,9 +241,7 @@ def test_beacon_lost_path_b_permanent_disconnection_and_terminal_immutability(en
 
     # Late beacon after timeout must NOT revive old terminal lifecycle
     clock.advance(1)
-    late_beacon = build_beacon_recovery_event(
-        campaign_id=camp, run_id=run, agent_id=agent.entity_id, ts=clock.now(), seed=22
-    )
+    late_beacon = _beacon_payload(camp, run, agent.entity_id, ts=clock.now())
     _ingest_c2(client, late_beacon)
     ag_after = tracker.get_entity(camp, run, agent.entity_id)
     assert ag_after.current_status == "timeout"
@@ -372,7 +384,7 @@ def test_sqlite_restart_reconstruction_preserves_lifecycle_and_alerts(tmp_path):
     app1 = create_app(app_settings=settings1)
     app1.dependency_overrides[get_event_repository] = lambda: repo1
     with TestClient(app1) as c1:
-        r = c1.post("/api/v1/c2/scenarios/normal_c2_lifecycle/run", params={"campaign_id": "persist-c", "run_id": "run-01", "seed": 5})
+        r = c1.post("/api/v1/c2/runs/clean/execute", params={"campaign_id": "persist-c", "run_id": "run-01", "seed": 5})
         assert r.status_code == 200
     repo1.close()
 
@@ -389,40 +401,15 @@ def test_sqlite_restart_reconstruction_preserves_lifecycle_and_alerts(tmp_path):
     app2.dependency_overrides[get_event_repository] = lambda: repo2
     with TestClient(app2) as c2:
         ents = c2.get("/api/v1/analytics/entities?campaign_id=persist-c&run_id=run-01").json()
-        assert len(ents) == 2
+        assert len(ents) == 16  # 3 agents + 9 tasks + 2 shells + 2 transfers
         assert all(e["current_status"] == "completed" and e["is_terminal"] is True for e in ents)
         assert all(e["provenance"] == "simulated" for e in ents)
     repo2.close()
 
 
 # ------------------------------------------------------------------------------
-# Scenarios 2, 3, 4 & Scenario 5 API Paths A & B
+# Independent Multi-Agent, Child Closure, and Hostile Watchdog Tests
 # ------------------------------------------------------------------------------
-
-def test_scenario_2_multi_agent_independent_stops_and_no_timeout(env):
-    client, repo, tracker, engine, clock = env
-    camp, run = "sc2-multi-stop", "run-01"
-    res = client.post(
-        "/api/v1/c2/scenarios/multi_agent_host_correlation/run",
-        params={"campaign_id": camp, "run_id": run, "seed": 77},
-    )
-    assert res.status_code == 200
-    assert res.json()["accepted_count"] == 10
-
-    entities = tracker.get_entities_for_run(camp, run)
-    agents = [e for e in entities if e.entity_type == "agent"]
-    tasks = [e for e in entities if e.entity_type == "task"]
-    transfers = [e for e in entities if e.entity_type == "transfer"]
-    assert len(agents) == 2
-    assert len(tasks) == 2
-    assert len(transfers) == 1
-    assert all(e.current_status == "completed" and e.is_terminal is True for e in entities)
-
-    # Watchdog must emit 0 alerts after both agents explicitly stopped
-    clock.advance(500)
-    assert engine.check_watchdogs(campaign_id=camp, run_id=run) == []
-    assert tracker.get_alerts(campaign_id=camp, run_id=run) == []
-
 
 def test_stopping_one_agent_does_not_affect_second_agent(env):
     client, repo, tracker, engine, clock = env
@@ -452,71 +439,18 @@ def test_stopping_one_agent_does_not_affect_second_agent(env):
     assert emitted[0].correlation.entity_id == "ag-B"
 
 
-def test_scenarios_3_and_4_complete_child_then_explicitly_stop_agent(env):
+def test_hostile_run_triggers_watchdog_stalls_and_timeouts(env):
     client, repo, tracker, engine, clock = env
-
-    # Scenario 3: Shell Lifecycle
-    res3 = client.post(
-        "/api/v1/c2/scenarios/shell_lifecycle/run",
-        params={"campaign_id": "sc3-shell", "run_id": "run-01", "seed": 88},
+    res = client.post(
+        "/api/v1/c2/runs/hostile/execute",
+        params={"campaign_id": "hostile-wd", "run_id": "run-02", "seed": 42},
     )
-    assert res3.status_code == 200
-    assert res3.json()["accepted_count"] == 6
-    ents3 = tracker.get_entities_for_run("sc3-shell", "run-01")
-    assert len(ents3) == 2
-    assert all(e.current_status == "completed" and e.is_terminal is True for e in ents3)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["watchdog_events_emitted"] >= 3
 
-    # Scenario 4: Exfiltration Lifecycle
-    res4 = client.post(
-        "/api/v1/c2/scenarios/exfiltration_lifecycle/run",
-        params={"campaign_id": "sc4-exfil", "run_id": "run-01", "seed": 99},
-    )
-    assert res4.status_code == 200
-    assert res4.json()["accepted_count"] == 5
-    ents4 = tracker.get_entities_for_run("sc4-exfil", "run-01")
-    assert len(ents4) == 2
-    assert all(e.current_status == "completed" and e.is_terminal is True for e in ents4)
-
-    clock.advance(500)
-    assert engine.check_watchdogs(campaign_id="sc3-shell", run_id="run-01") == []
-    assert engine.check_watchdogs(campaign_id="sc4-exfil", run_id="run-01") == []
-
-
-def test_scenario_5_api_paths_a_recovery_and_b_timeout(env):
-    client, repo, tracker, engine, clock = env
-
-    # Path A: Temporary disconnection + recovery
-    res_a = client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": "sc5-api", "run_id": "run-a", "seed": 10, "path": "recovery"},
-    )
-    assert res_a.status_code == 200
-    data_a = res_a.json()
-    assert data_a["path"] == "recovery"
-    assert data_a["watchdog_events_emitted"] == 1
-    assert data_a["accepted_count"] == 3
-
-    ag_a = tracker.get_entities_for_run("sc5-api", "run-a")[0]
-    assert ag_a.current_status == "running"
-    assert ag_a.is_stalled is False
-    alerts_a = tracker.get_alerts(campaign_id="sc5-api", run_id="run-a")
-    assert len(alerts_a) == 1
-    assert alerts_a[0].current_status == "resolved"
-    assert alerts_a[0].is_recovered is True
-
-    # Path B: Permanent disconnection -> TIMED_OUT
-    res_b = client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": "sc5-api", "run_id": "run-b", "seed": 20, "path": "timeout"},
-    )
-    assert res_b.status_code == 200
-    data_b = res_b.json()
-    assert data_b["path"] == "timeout"
-    assert data_b["watchdog_events_emitted"] == 2
-
-    ag_b = tracker.get_entities_for_run("sc5-api", "run-b")[0]
-    assert ag_b.current_status == "timeout"
-    assert ag_b.is_terminal is True
-    alerts_b = tracker.get_alerts(campaign_id="sc5-api", run_id="run-b")
-    assert len(alerts_b) == 1
-    assert alerts_b[0].current_status == "timed_out"
+    # Advance clock past grace period so stalled entities transition to TIMED_OUT
+    clock.advance(10)
+    timed_out = engine.check_watchdogs(campaign_id="hostile-wd", run_id="run-02")
+    assert len(timed_out) >= 3
+    assert all(ev.type == "timeout_expired" for ev in timed_out)

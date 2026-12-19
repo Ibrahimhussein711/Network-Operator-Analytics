@@ -32,11 +32,11 @@ def test_websocket_receives_live_demo_and_filtered_events():
             assert hello["campaign_id"] == "ws-camp-1"
 
             # Unmatched campaign should not arrive on filtered socket
-            other_res = client.post("/api/v1/c2/scenarios/normal_c2_lifecycle/run?campaign_id=other-camp")
+            other_res = client.post("/api/v1/c2/runs/clean/execute?campaign_id=other-camp")
             assert other_res.status_code == 200
 
             # Matched campaign must stream over WebSocket immediately
-            match_res = client.post("/api/v1/c2/scenarios/normal_c2_lifecycle/run?campaign_id=ws-camp-1&run_id=run-live")
+            match_res = client.post("/api/v1/c2/runs/clean/execute?campaign_id=ws-camp-1&run_id=run-live")
             assert match_res.status_code == 200
             accepted = match_res.json()["accepted_count"]
             assert accepted >= 1

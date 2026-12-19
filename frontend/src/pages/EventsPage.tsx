@@ -4,6 +4,7 @@ import { CommonEventEnvelope } from '../types';
 
 interface EventsPageProps {
   events: CommonEventEnvelope[];
+  newEventIds?: Set<string>;
   onSelectEvent: (event: CommonEventEnvelope) => void;
   onRefresh: () => void;
   autoRefresh: boolean;
@@ -12,6 +13,7 @@ interface EventsPageProps {
 
 export const EventsPage: React.FC<EventsPageProps> = ({
   events,
+  newEventIds,
   onSelectEvent,
   onRefresh,
   autoRefresh,
@@ -186,7 +188,12 @@ export const EventsPage: React.FC<EventsPageProps> = ({
               </tr>
             ) : (
               filteredEvents.slice().reverse().map((ev) => (
-                <tr key={ev.event_id}>
+                <tr
+                  key={ev.event_id}
+                  onClick={() => onSelectEvent(ev)}
+                  className={newEventIds?.has(ev.event_id) ? 'event-row-new' : undefined}
+                  style={{ cursor: 'pointer' }}
+                >
                   <td className="font-mono" style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
                     {new Date(ev.ts).toLocaleTimeString()}
                   </td>

@@ -42,37 +42,35 @@ def test_watchdog_trigger_endpoint_execution(client):
 
 
 def test_end_to_end_analytics_pipeline(client):
-    """Verify full C2-first pipeline: C2 scenario -> entity tracking -> report generation."""
+    """Verify full C2-first pipeline: Clean Run -> entity tracking -> report generation."""
     resp_run = client.post(
-        "/api/v1/c2/scenarios/normal_c2_lifecycle/run",
+        "/api/v1/c2/runs/clean/execute",
         params={"campaign_id": "e2e-camp", "run_id": "run-01", "seed": 42},
     )
     assert resp_run.status_code == 200
     data = resp_run.json()
-    assert data["accepted_count"] == 6
+    assert data["accepted_count"] > 20
 
     # Overview analytics
     resp_ov = client.get("/api/v1/analytics/overview?campaign_id=e2e-camp")
     assert resp_ov.status_code == 200
     ov = resp_ov.json()
-    assert ov["total_events"] == 6
-    assert ov["entities"]["active_agents"] == 0  # agent_stopped completed the agent cleanly
-    assert ov["provenance_summary"]["simulated"] == 6
+    assert ov["total_events"] == data["accepted_count"]
+    assert ov["entities"]["active_agents"] == 0  # clean run stops all 3 agents cleanly
+    assert ov["provenance_summary"]["simulated"] == data["accepted_count"]
 
     # Entity states
     resp_ent = client.get("/api/v1/analytics/entities?campaign_id=e2e-camp")
     assert resp_ent.status_code == 200
     entities = resp_ent.json()
-    assert len(entities) == 2
-    task_entity = next(e for e in entities if e["entity_type"] == "task")
-    assert task_entity["is_terminal"] is True
-    assert task_entity["current_status"] == "completed"
+    assert all(e["is_terminal"] is True and e["current_status"] == "completed" for e in entities)
 
     # Campaign report
     resp_rep = client.get("/api/v1/analytics/campaigns/e2e-camp/report")
     assert resp_rep.status_code == 200
     rep = resp_rep.json()
     assert rep["campaign_id"] == "e2e-camp"
-    assert rep["total_events"] == 6
-    assert rep["total_agents"] == 1
-    assert rep["total_tasks"] == 1
+    assert rep["total_agents"] == 3
+    assert rep["total_tasks"] == 9
+    assert rep["total_sessions"] == 2
+    assert rep["total_transfers"] == 2

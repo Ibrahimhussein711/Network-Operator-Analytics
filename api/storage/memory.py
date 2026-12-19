@@ -1,8 +1,9 @@
 import copy
-from datetime import datetime
+from datetime import datetime, timezone
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from uuid import UUID
+from models.campaign import CampaignRecord, CampaignStatusEnum, RunRecord, RunStatusEnum
 from models.envelope import CommonEventEnvelope
 from .interface import IEventRepository, IngestionOutcome, IngestionResultStatus
 
@@ -17,6 +18,8 @@ class ThreadSafeInMemoryEventRepository(IEventRepository):
         self._events: Dict[UUID, CommonEventEnvelope] = {}
         self._hashes: Dict[UUID, str] = {}
         self._ordered_ids: List[UUID] = []
+        self._campaigns: Dict[str, CampaignRecord] = {}
+        self._runs: Dict[Tuple[str, str], RunRecord] = {}
         self._healthy: bool = True
 
     def save_if_absent(self, event: CommonEventEnvelope, payload_hash: str) -> IngestionOutcome:
@@ -41,6 +44,7 @@ class ThreadSafeInMemoryEventRepository(IEventRepository):
             self._events[event_id] = event_to_store
             self._hashes[event_id] = payload_hash
             self._ordered_ids.append(event_id)
+            self._ensure_campaign_and_run_unlocked(event.campaign_id, event.run_id, is_legacy=False)
 
             return IngestionOutcome(
                 status=IngestionResultStatus.CREATED,
@@ -107,17 +111,103 @@ class ThreadSafeInMemoryEventRepository(IEventRepository):
 
     def get_campaigns(self) -> List[str]:
         with self._lock:
-            campaigns = {ev.campaign_id for ev in self._events.values()}
+            campaigns = set(self._campaigns.keys()) | {ev.campaign_id for ev in self._events.values()}
             return sorted(list(campaigns))
 
     def get_runs(self, campaign_id: str) -> List[str]:
         with self._lock:
             runs = {
-                ev.run_id
-                for ev in self._events.values()
-                if ev.campaign_id == campaign_id
+                r.run_id for (c_id, _), r in self._runs.items() if c_id == campaign_id
+            } | {
+                ev.run_id for ev in self._events.values() if ev.campaign_id == campaign_id
             }
             return sorted(list(runs))
+
+    def _ensure_campaign_and_run_unlocked(self, campaign_id: str, run_id: str, is_legacy: bool = False) -> None:
+        if not isinstance(campaign_id, str) or not isinstance(run_id, str):
+            return
+        now = datetime.now(timezone.utc)
+        if campaign_id not in self._campaigns:
+            self._campaigns[campaign_id] = CampaignRecord(
+                campaign_id=campaign_id,
+                name=campaign_id,
+                description="Auto-registered from ingested telemetry" if not is_legacy else "Migrated legacy campaign",
+                created_at=now,
+                updated_at=now,
+                status=CampaignStatusEnum.ACTIVE,
+                is_legacy=is_legacy,
+            )
+        if (campaign_id, run_id) not in self._runs:
+            self._runs[(campaign_id, run_id)] = RunRecord(
+                run_id=run_id,
+                campaign_id=campaign_id,
+                run_name=run_id,
+                status=RunStatusEnum.COMPLETED if is_legacy else RunStatusEnum.RUNNING,
+                started_at=now,
+                final_outcome="LEGACY" if is_legacy else None,
+                is_legacy=is_legacy,
+            )
+
+    def ensure_campaign_and_run(self, campaign_id: str, run_id: str, is_legacy: bool = False) -> None:
+        with self._lock:
+            self._ensure_campaign_and_run_unlocked(campaign_id, run_id, is_legacy=is_legacy)
+
+    def save_campaign(self, campaign: CampaignRecord) -> CampaignRecord:
+        with self._lock:
+            stored = copy.deepcopy(campaign)
+            self._campaigns[stored.campaign_id] = stored
+            return copy.deepcopy(stored)
+
+    def get_campaign(self, campaign_id: str) -> Optional[CampaignRecord]:
+        with self._lock:
+            c = self._campaigns.get(campaign_id)
+            return copy.deepcopy(c) if c else None
+
+    def list_campaigns(self, include_archived: bool = True) -> List[CampaignRecord]:
+        with self._lock:
+            items = [
+                copy.deepcopy(c)
+                for c in self._campaigns.values()
+                if include_archived or c.status != CampaignStatusEnum.ARCHIVED
+            ]
+            items.sort(key=lambda c: c.created_at, reverse=True)
+            return items
+
+    def save_run(self, run: RunRecord) -> RunRecord:
+        with self._lock:
+            self._ensure_campaign_and_run_unlocked(run.campaign_id, run.run_id, is_legacy=run.is_legacy)
+            stored = copy.deepcopy(run)
+            self._runs[(stored.campaign_id, stored.run_id)] = stored
+            return copy.deepcopy(stored)
+
+    def get_run(self, run_id: str, campaign_id: Optional[str] = None) -> Optional[RunRecord]:
+        with self._lock:
+            if campaign_id is not None:
+                r = self._runs.get((campaign_id, run_id))
+                return copy.deepcopy(r) if r else None
+            for (_, r_id), r in self._runs.items():
+                if r_id == run_id:
+                    return copy.deepcopy(r)
+            return None
+
+    def list_runs(
+        self,
+        campaign_id: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[RunRecord]:
+        with self._lock:
+            items = []
+            for r in self._runs.values():
+                if campaign_id is not None and r.campaign_id != campaign_id:
+                    continue
+                if scenario_id is not None and r.scenario_id != scenario_id:
+                    continue
+                if status is not None and r.status.value != status:
+                    continue
+                items.append(copy.deepcopy(r))
+            items.sort(key=lambda r: r.started_at, reverse=True)
+            return items
 
     def clear(self) -> None:
         """Helper for test isolation."""
@@ -125,4 +215,6 @@ class ThreadSafeInMemoryEventRepository(IEventRepository):
             self._events.clear()
             self._hashes.clear()
             self._ordered_ids.clear()
+            self._campaigns.clear()
+            self._runs.clear()
 

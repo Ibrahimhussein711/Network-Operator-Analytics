@@ -5,13 +5,16 @@
    ========================================================================== */
 :root {
   --bg-canvas: #0c0e1a;
+  --bg-darker: rgba(11, 14, 28, 0.85);
+  --bg-card: rgba(26, 29, 56, 0.65);
   --bg-glass-base: rgba(22, 25, 48, 0.62);
   --bg-glass-card: rgba(26, 29, 56, 0.65);
   --bg-glass-card-hover: rgba(36, 40, 75, 0.75);
-  --bg-glass-dropdown: rgba(28, 32, 60, 0.8);
-  --bg-glass-sidebar: rgba(14, 16, 33, 0.88);
-  --bg-glass-header: rgba(15, 17, 35, 0.82);
+  --bg-glass-dropdown: rgba(28, 32, 60, 0.85);
+  --bg-glass-sidebar: rgba(14, 16, 33, 0.9);
+  --bg-glass-header: rgba(15, 17, 35, 0.85);
 
+  --border: rgba(255, 255, 255, 0.1);
   --border-glass: rgba(255, 255, 255, 0.08);
   --border-glass-bright: rgba(255, 255, 255, 0.16);
   --border-purple-glow: rgba(168, 85, 247, 0.45);
@@ -241,7 +244,7 @@ code, pre, .font-mono {
 }
 
 .page-container {
-  padding: clamp(14px, 1.8vw, 24px);
+  padding: 0;
   flex: 1;
   min-width: 0;
   width: 100%;
@@ -274,6 +277,55 @@ code, pre, .font-mono {
   padding: clamp(14px, 1.4vw, 20px);
   transition: all 0.2s ease;
   min-width: 0;
+}
+
+.glass-panel {
+  background: var(--bg-glass-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-glass);
+  box-shadow: var(--glass-shadow), var(--glass-highlight);
+  border-radius: 14px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.glass-input {
+  background: var(--bg-darker);
+  border: 1px solid var(--border-glass-bright);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--text-main);
+  font-size: 13px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  max-width: 100%;
+}
+
+.glass-input:focus {
+  border-color: var(--border-purple-glow);
+  box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.18);
+}
+
+.glass-input option {
+  background: #111428;
+  color: #f8fafc;
+}
+
+main {
+  padding: clamp(14px, 1.8vw, 24px);
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.data-table {
+  width: 100%;
+  min-width: 580px;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
 }
 
 /* KPI Top Row Grid (Fluid & Flexible at any zoom) */
@@ -691,4 +743,97 @@ tr:hover td {
   border-top: 1px solid var(--border-glass);
   display: flex;
   justify-content: flex-end;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  body,
+  main,
+  .app-shell,
+  .main-wrapper {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+  .card,
+  .glass-panel,
+  .glass-card {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+}
+
+/* Accessibility focus ring */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 2px;
+}
+
+/* Loading skeleton */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(255,255,255,0.10) 50%, rgba(255,255,255,0.04) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s infinite linear;
+  border-radius: 8px;
+}
+
+/* Newly arrived event highlight */
+@keyframes newEventFlash {
+  0% { background: rgba(58, 134, 255, 0.25); }
+  100% { background: transparent; }
+}
+
+.event-row-new td {
+  animation: newEventFlash 2.5s ease-out;
+}
+
+/* Toast notifications */
+.toast-container {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+}
+
+.toast {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid var(--border-glass-bright);
+  color: #f8fafc;
+  font-size: 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.toast.error {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.toast.warning {
+  border-color: rgba(245, 158, 11, 0.55);
 }

@@ -3,6 +3,7 @@ from datetime import datetime
 from enum import Enum
 from typing import List, NamedTuple, Optional
 from uuid import UUID
+from models.campaign import CampaignRecord, RunRecord
 from models.envelope import CommonEventEnvelope
 
 class IngestionResultStatus(str, Enum):
@@ -72,4 +73,45 @@ class IEventRepository(ABC):
     @abstractmethod
     def get_runs(self, campaign_id: str) -> List[str]:
         """Returns a list of distinct run IDs for the specified campaign."""
+        pass
+
+    # --- Campaign & Run Persistence ---
+
+    @abstractmethod
+    def save_campaign(self, campaign: CampaignRecord) -> CampaignRecord:
+        pass
+
+    @abstractmethod
+    def get_campaign(self, campaign_id: str) -> Optional[CampaignRecord]:
+        pass
+
+    @abstractmethod
+    def list_campaigns(self, include_archived: bool = True) -> List[CampaignRecord]:
+        pass
+
+    @abstractmethod
+    def save_run(self, run: RunRecord) -> RunRecord:
+        pass
+
+    @abstractmethod
+    def get_run(self, run_id: str, campaign_id: Optional[str] = None) -> Optional[RunRecord]:
+        pass
+
+    @abstractmethod
+    def list_runs(
+        self,
+        campaign_id: Optional[str] = None,
+        scenario_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[RunRecord]:
+        pass
+
+    @abstractmethod
+    def ensure_campaign_and_run(
+        self,
+        campaign_id: str,
+        run_id: str,
+        is_legacy: bool = False,
+    ) -> None:
+        """Idempotently creates Campaign and Run records if they do not exist yet."""
         pass

@@ -4,7 +4,7 @@ Provides high-level operational statistics, entity inspectors, and campaign summ
 """
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict
@@ -111,6 +111,15 @@ class RunMetrics(BaseModel):
     bytes_transferred: int
     duration_sec: Optional[float]
     provenance_summary: Dict[str, int] = {}
+    unique_agents: int = 0
+    tasks_completed: int = 0
+    tasks_failed: int = 0
+    agent_outcomes: Dict[str, int] = {}
+    beacon_misses: int = 0
+    timeouts: int = 0
+    mean_time_to_recovery_sec: Optional[float] = None
+    mttr_note: str = "N/A (no recovered alerts in this run)"
+    host_count: int = 0
 
 
 class RunComparisonResponse(BaseModel):
@@ -445,12 +454,17 @@ def trigger_watchdogs(
 )
 def compare_runs(
     campaign_id: str,
-    run_a: str = Query(..., description="First run ID to compare"),
-    run_b: str = Query(..., description="Second run ID to compare"),
+    run_a: str = Query(..., description="First run ID to compare (Baseline)"),
+    run_b: str = Query(..., description="Second run ID to compare (Target)"),
     repo: IEventRepository = Depends(get_event_repository),
     tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
 ) -> RunComparisonResponse:
-    """Computes comparative telemetry, entity outcomes, and technique coverage between two runs."""
+    """Computes comparative telemetry, entity outcomes, and technique coverage between two distinct runs."""
+    if run_a == run_b:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Baseline and Target runs must be different; cannot compare a run with itself.",
+        )
 
     def _calc_run_metrics(rid: str) -> RunMetrics:
         events = repo.query_events(campaign_id=campaign_id, run_id=rid, limit=10000)
@@ -465,8 +479,30 @@ def compare_runs(
         completed = sum(1 for e in entities if e.current_status == "completed")
         failed = sum(1 for e in entities if e.current_status in ("failed", "timeout"))
         stalled = sum(1 for e in entities if e.is_stalled)
-        recovered = sum(1 for a in alerts if a.is_recovered)
+        recovered_alerts = [a for a in alerts if a.is_recovered and a.recovered_at is not None]
+        recovered = len(recovered_alerts)
         bytes_total = sum(e.bytes_transferred_total for e in entities)
+
+        agents = [e for e in entities if e.entity_type == "agent"]
+        tasks = [e for e in entities if e.entity_type == "task"]
+        agent_outcomes = dict(Counter(a.current_status for a in agents))
+        tasks_completed = sum(1 for t in tasks if t.current_status == "completed")
+        tasks_failed = sum(1 for t in tasks if t.current_status == "failed")
+        beacon_misses = type_counter.get("beacon_missed", 0)
+        timeouts = type_counter.get("timeout_expired", 0)
+        host_count = len({str(ev.host.ip) if ev.host.ip else ev.host.host_id for ev in events})
+
+        mttr: Optional[float] = None
+        mttr_note = "N/A (no recovered alerts in this run)"
+        if recovered_alerts:
+            durations = [
+                max(0.0, (a.recovered_at - a.first_detected_at).total_seconds())
+                for a in recovered_alerts
+                if a.recovered_at is not None
+            ]
+            if durations:
+                mttr = round(sum(durations) / len(durations), 2)
+                mttr_note = f"Mean across {len(durations)} recovered alert(s)"
 
         duration = None
         if len(events) >= 2:
@@ -488,6 +524,15 @@ def compare_runs(
             bytes_transferred=bytes_total,
             duration_sec=duration,
             provenance_summary=_summarize_provenance(events),
+            unique_agents=len(agents),
+            tasks_completed=tasks_completed,
+            tasks_failed=tasks_failed,
+            agent_outcomes=agent_outcomes,
+            beacon_misses=beacon_misses,
+            timeouts=timeouts,
+            mean_time_to_recovery_sec=mttr,
+            mttr_note=mttr_note,
+            host_count=host_count,
         )
 
     metrics_a = _calc_run_metrics(run_a)
@@ -568,4 +613,144 @@ def get_attack_topology(
         entities=entities,
         campaign_id=campaign_id,
         run_id=run_id,
+    )
+
+
+class TimelineBucket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    bucket_index: int
+    start_ts: datetime
+    end_ts: datetime
+    label: str
+    total: int
+    p4_c2: int = 0
+    p5_shell: int = 0
+    p6_exfil: int = 0
+    p7_analytics: int = 0
+
+
+class TimelineAlertMarker(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alert_id: str
+    alert_type: str
+    severity: str
+    entity_id: str
+    entity_type: str
+    current_status: str
+    ts: datetime
+    bucket_index: int
+    message: str
+
+
+class TimelineResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    campaign_id: Optional[str] = None
+    run_id: Optional[str] = None
+    bucket_sec: int
+    effective_bucket_sec: int
+    start_ts: Optional[datetime] = None
+    end_ts: Optional[datetime] = None
+    total_events: int
+    buckets: List[TimelineBucket]
+    alert_markers: List[TimelineAlertMarker]
+
+
+@router.get(
+    "/analytics/timeline",
+    response_model=TimelineResponse,
+    summary="Get time-bucketed event timeline split by source with alert markers",
+)
+def get_analytics_timeline(
+    campaign_id: Optional[str] = Query(None, description="Optional campaign scope"),
+    run_id: Optional[str] = Query(None, description="Optional run scope"),
+    bucket_sec: int = Query(5, ge=1, le=3600, description="Requested bucket width in seconds"),
+    repo: IEventRepository = Depends(get_event_repository),
+    tracker: LifecycleTracker = Depends(get_lifecycle_tracker),
+) -> TimelineResponse:
+    events = repo.query_events(campaign_id=campaign_id, run_id=run_id, limit=10000)
+    alerts = tracker.get_alerts(campaign_id=campaign_id, run_id=run_id)
+
+    if not events:
+        return TimelineResponse(
+            campaign_id=campaign_id,
+            run_id=run_id,
+            bucket_sec=bucket_sec,
+            effective_bucket_sec=bucket_sec,
+            start_ts=None,
+            end_ts=None,
+            total_events=0,
+            buckets=[],
+            alert_markers=[],
+        )
+
+    sorted_events = sorted(events, key=lambda e: e.ts)
+    min_ts = sorted_events[0].ts
+    max_ts = sorted_events[-1].ts
+    span_sec = max(1.0, (max_ts - min_ts).total_seconds())
+
+    effective_bucket_sec = bucket_sec
+    if span_sec / effective_bucket_sec > 48:
+        effective_bucket_sec = max(bucket_sec, int(span_sec // 48) + 1)
+
+    num_buckets = max(1, int(span_sec // effective_bucket_sec) + 1)
+    bucket_counts: List[Dict[str, int]] = [
+        {"total": 0, "p4_c2": 0, "p5_shell": 0, "p6_exfil": 0, "p7_analytics": 0}
+        for _ in range(num_buckets)
+    ]
+
+    for ev in sorted_events:
+        idx = min(num_buckets - 1, max(0, int((ev.ts - min_ts).total_seconds() // effective_bucket_sec)))
+        src = ev.source.value if hasattr(ev.source, "value") else str(ev.source)
+        bucket_counts[idx]["total"] += 1
+        if src in bucket_counts[idx]:
+            bucket_counts[idx][src] += 1
+
+    buckets: List[TimelineBucket] = []
+    for i, counts in enumerate(bucket_counts):
+        b_start = min_ts + timedelta(seconds=i * effective_bucket_sec)
+        b_end = b_start + timedelta(seconds=effective_bucket_sec)
+        buckets.append(
+            TimelineBucket(
+                bucket_index=i,
+                start_ts=b_start,
+                end_ts=b_end,
+                label=b_start.strftime("%H:%M:%S"),
+                total=counts["total"],
+                p4_c2=counts["p4_c2"],
+                p5_shell=counts["p5_shell"],
+                p6_exfil=counts["p6_exfil"],
+                p7_analytics=counts["p7_analytics"],
+            )
+        )
+
+    markers: List[TimelineAlertMarker] = []
+    for a in sorted(alerts, key=lambda al: al.first_detected_at):
+        idx = min(
+            num_buckets - 1,
+            max(0, int((a.first_detected_at - min_ts).total_seconds() // effective_bucket_sec)),
+        )
+        markers.append(
+            TimelineAlertMarker(
+                alert_id=a.alert_id,
+                alert_type=a.alert_type,
+                severity=a.severity,
+                entity_id=a.entity_id,
+                entity_type=a.entity_type,
+                current_status=a.current_status,
+                ts=a.first_detected_at,
+                bucket_index=idx,
+                message=a.message,
+            )
+        )
+
+    return TimelineResponse(
+        campaign_id=campaign_id,
+        run_id=run_id,
+        bucket_sec=bucket_sec,
+        effective_bucket_sec=effective_bucket_sec,
+        start_ts=min_ts,
+        end_ts=max_ts,
+        total_events=len(sorted_events),
+        buckets=buckets,
+        alert_markers=markers,
     )

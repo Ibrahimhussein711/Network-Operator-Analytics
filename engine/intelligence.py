@@ -145,6 +145,7 @@ def build_attack_topology(
     nodes: Dict[str, Dict[str, Any]] = {}
     flow_edges: Dict[Tuple[str, str], Dict[str, Any]] = {}
     structural_edges: Set[Tuple[str, str, str]] = set()
+    ip_to_host_node: Dict[Tuple[str, str, str], str] = {}
 
     real_events = 0
     simulated_events = 0
@@ -166,10 +167,17 @@ def build_attack_topology(
             unverified_external_events += 1
             real_events += 1
 
-        # 1) Source host node
-        host_node_id = f"host:{ev.host.host_id}"
+        # 1) Source host node (deduplicated within the same (campaign_id, run_id) by host_ip or host_id)
         host_role = _str_val(ev.host.role)
         host_ip = str(ev.host.ip) if ev.host.ip is not None else None
+        ip_key = (ev.campaign_id, ev.run_id, host_ip) if host_ip else None
+        if ip_key and ip_key in ip_to_host_node:
+            host_node_id = ip_to_host_node[ip_key]
+        else:
+            host_node_id = f"host:{ev.host.host_id}"
+            if ip_key:
+                ip_to_host_node[ip_key] = host_node_id
+
         if host_node_id not in nodes:
             nodes[host_node_id] = {
                 "id": host_node_id,
@@ -188,7 +196,7 @@ def build_attack_topology(
             if host_role == "pivot":
                 nodes[host_node_id]["role"] = "pivot"
 
-        # Entity -> Host structural link
+        # Entity -> Host structural link (multiple agents on same host share the single host node)
         entity_node_id = f"entity:{ev.correlation.entity_id}"
         structural_edges.add((entity_node_id, host_node_id, "runs_on"))
 

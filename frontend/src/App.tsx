@@ -4,6 +4,9 @@ import { Header, WsConnectionStatus } from './components/Header';
 import { EventModal } from './components/EventModal';
 import { OverviewPage } from './pages/OverviewPage';
 import { C2OperationsPage } from './pages/C2OperationsPage';
+import { CampaignManagerPage } from './pages/CampaignManagerPage';
+import { RunExplorerPage } from './pages/RunExplorerPage';
+import { RunComparisonPage } from './pages/RunComparisonPage';
 import { EventsPage } from './pages/EventsPage';
 import { EntitiesPage } from './pages/EntitiesPage';
 import { TopologyPage } from './pages/TopologyPage';
@@ -42,6 +45,20 @@ export const App: React.FC = () => {
 
   // Active modal
   const [selectedEventModal, setSelectedEventModal] = useState<CommonEventEnvelope | null>(null);
+  const [showGuideModal, setShowGuideModal] = useState(false);
+
+  // Toasts & newly arrived event highlights
+  const [toasts, setToasts] = useState<Array<{ id: string; text: string; tone: 'info' | 'warning' | 'error' }>>([]);
+  const [newEventIds, setNewEventIds] = useState<Set<string>>(new Set());
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+
+  const pushToast = useCallback((text: string, tone: 'info' | 'warning' | 'error' = 'info') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+  }, []);
 
   // Auto-polling & WebSocket live stream
   const [autoRefresh, setAutoRefresh] = useState(true);
@@ -103,7 +120,21 @@ export const App: React.FC = () => {
         setEvents(evRes.value);
       }
       if (entRes.status === 'fulfilled') setEntities(entRes.value);
-      if (altRes.status === 'fulfilled') setAlertsData(altRes.value);
+      if (altRes.status === 'fulfilled') {
+        const nextAlerts = altRes.value;
+        const allIncoming = [...nextAlerts.active, ...nextAlerts.historical];
+        if (seenAlertIdsRef.current.size > 0) {
+          allIncoming.forEach((a) => {
+            if (!seenAlertIdsRef.current.has(a.alert_id)) {
+              pushToast(`Alert: ${a.alert_type} on ${a.entity_id}`, a.severity === 'critical' ? 'error' : 'warning');
+            }
+          });
+        }
+        seenAlertIdsRef.current = new Set(allIncoming.map((a) => a.alert_id));
+        setAlertsData(nextAlerts);
+      } else {
+        pushToast('Failed to refresh alerts telemetry.', 'error');
+      }
 
       // Refresh campaigns list periodically
       fetchCampaigns();
@@ -170,6 +201,18 @@ export const App: React.FC = () => {
               return;
             }
             seenEventIdsRef.current.add(incoming.event_id);
+            setNewEventIds((prev) => {
+              const next = new Set(prev);
+              next.add(incoming.event_id);
+              return next;
+            });
+            window.setTimeout(() => {
+              setNewEventIds((prev) => {
+                const next = new Set(prev);
+                next.delete(incoming.event_id);
+                return next;
+              });
+            }, 3000);
             setEvents((prev) => {
               if (prev.some((e) => e.event_id === incoming.event_id)) {
                 return prev;
@@ -252,6 +295,7 @@ export const App: React.FC = () => {
           c2Mode={c2Mode}
           onTriggerWatchdogs={handleTriggerWatchdogs}
           onRefresh={refreshAllData}
+          onOpenGuide={() => setShowGuideModal(true)}
         />
 
         <main>
@@ -260,6 +304,8 @@ export const App: React.FC = () => {
               overview={overview}
               recentEvents={events}
               activeAlerts={alertsData?.active || []}
+              selectedCampaign={selectedCampaign}
+              selectedRun={selectedRun}
               onSelectEvent={setSelectedEventModal}
               onNavigate={setCurrentPage}
             />
@@ -283,9 +329,39 @@ export const App: React.FC = () => {
             />
           )}
 
+          {currentPage === 'campaigns' && (
+            <CampaignManagerPage
+              selectedCampaign={selectedCampaign}
+              onSelectCampaign={setSelectedCampaign}
+              onNavigate={setCurrentPage}
+              onRefresh={refreshAllData}
+            />
+          )}
+
+          {currentPage === 'runs' && (
+            <RunExplorerPage
+              campaigns={campaigns}
+              selectedCampaign={selectedCampaign}
+              liveEventCount={overview?.total_events ?? 0}
+              onSelectRunScope={(camp, run) => {
+                setSelectedCampaign(camp);
+                setSelectedRun(run);
+              }}
+            />
+          )}
+
+          {currentPage === 'comparison' && (
+            <RunComparisonPage
+              campaigns={campaigns}
+              selectedCampaign={selectedCampaign}
+              onSelectCampaign={setSelectedCampaign}
+            />
+          )}
+
           {currentPage === 'events' && (
             <EventsPage
               events={events}
+              newEventIds={newEventIds}
               onSelectEvent={setSelectedEventModal}
               onRefresh={refreshAllData}
               autoRefresh={autoRefresh}
@@ -293,7 +369,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentPage === 'entities' && <EntitiesPage entities={entities} />}
+          {currentPage === 'entities' && <EntitiesPage entities={entities} events={events} />}
 
           {currentPage === 'topology' && (
             <TopologyPage
@@ -306,6 +382,8 @@ export const App: React.FC = () => {
             <MitrePage
               selectedCampaign={selectedCampaign}
               selectedRun={selectedRun}
+              events={events}
+              entities={entities}
             />
           )}
 
@@ -317,6 +395,7 @@ export const App: React.FC = () => {
             <AnalyticsPage
               overview={overview}
               entities={entities}
+              alertsData={alertsData}
               selectedCampaign={selectedCampaign}
               selectedRun={selectedRun}
             />
@@ -336,6 +415,42 @@ export const App: React.FC = () => {
         event={selectedEventModal}
         onClose={() => setSelectedEventModal(null)}
       />
+
+      {showGuideModal && (
+        <div className="modal-overlay" role="dialog" aria-label="Two-Run Demo Guide" onClick={() => setShowGuideModal(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '580px' }}>
+            <div className="modal-header">
+              <strong style={{ fontSize: '16px', color: '#fff' }}>Project 07 — Two-Run Demo Guide</strong>
+              <button className="btn btn-outline" onClick={() => setShowGuideModal(false)} aria-label="Close guide">
+                Close
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '10px', color: 'var(--text-muted)' }}>
+              <div><strong style={{ color: '#fff' }}>1. Create or Select a Campaign:</strong> Open <em>C2 Operations</em> or <em>Campaign Manager</em> and pick a shared Campaign ID.</div>
+              <div><strong style={{ color: '#fff' }}>2. Run 01 — Clean Operations:</strong> Click <em>Start Run</em> on Clean Operations (<code>run-01</code>). Three agents beacon normally, complete tasks, shells, and exfiltration, and stop cleanly with 0 alerts.</div>
+              <div><strong style={{ color: '#fff' }}>3. Run 02 — Hostile Operations:</strong> Under the same Campaign, click <em>Start Run</em> on Hostile Operations (<code>run-02</code>) to observe task/shell/exfil failures, silent beacon drop, and Watchdog stall/timeout alerts.</div>
+              <div><strong style={{ color: '#fff' }}>4. Analyze & Export:</strong> Inspect <em>Topology</em>, <em>MITRE ATT&amp;CK</em>, <em>Run Explorer</em> swimlanes, <em>Run Comparison</em> (<code>run-01</code> vs <code>run-02</code>), and export the Campaign Report (Markdown, JSON, CSV, or Print/PDF).</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toasts.length > 0 && (
+        <div className="toast-container" aria-live="polite">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.tone}`}>
+              <span>{t.text}</span>
+              <button
+                onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
+                aria-label="Dismiss notification"
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontWeight: 700 }}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

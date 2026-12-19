@@ -1,0 +1,11 @@
+services:
+  p7-analytics:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - P7_SYNTHETIC_MODE=true
+      - P7_STORAGE_BACKEND=sqlite
+      - P7_SQLITE_PATH=/app/data/p7_analytics.db
+    volumes:
+      - ./data:/app/data

@@ -2,6 +2,9 @@ import React from 'react';
 import {
   LayoutDashboard,
   Radio,
+  Layers,
+  History,
+  GitCompare,
   Activity,
   Server,
   Network,
@@ -14,6 +17,9 @@ import {
 export type PageId =
   | 'overview'
   | 'c2_ops'
+  | 'campaigns'
+  | 'runs'
+  | 'comparison'
   | 'events'
   | 'entities'
   | 'topology'
@@ -36,6 +42,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = [
     { id: 'overview' as PageId, label: 'Overview', icon: LayoutDashboard },
     { id: 'c2_ops' as PageId, label: 'C2 Operations', icon: Radio },
+    { id: 'campaigns' as PageId, label: 'Campaign Manager', icon: Layers },
+    { id: 'runs' as PageId, label: 'Run Explorer', icon: History },
+    { id: 'comparison' as PageId, label: 'Run Comparison', icon: GitCompare },
     { id: 'events' as PageId, label: 'Events', icon: Activity },
     { id: 'entities' as PageId, label: 'Agents & Hosts', icon: Server },
     { id: 'topology' as PageId, label: 'Topology', icon: Network },
@@ -122,6 +131,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onSelectPage(item.id)}
               className={`sidebar-nav-button ${isActive ? 'nav-item-active' : ''}`}
               title={item.label}
+              aria-label={`Navigate to ${item.label}`}
+              aria-current={isActive ? 'page' : undefined}
               style={{
                 display: 'flex',
                 alignItems: 'center',

@@ -1,5 +1,5 @@
 """
-Tests for multi-run comparison and the 5 C2-first synthetic scenarios.
+Tests for Two-Run Execution (Clean run-01 vs Hostile run-02) and Multi-Run Comparison.
 """
 
 from datetime import datetime, timezone
@@ -42,57 +42,49 @@ def app_client(mock_clock):
     return TestClient(app), engine, mock_clock
 
 
-def test_all_c2_scenarios_execution_and_watchdog_triggers(app_client):
-    """Verifies that all 5 C2 scenarios execute through C2 ingestion and trigger expected watchdogs."""
+def test_clean_run01_and_hostile_run02_execution_and_watchdog_detections(app_client):
     client, engine, clock = app_client
+    camp = "demo-two-runs"
 
-    scenarios = [
-        ("normal_c2_lifecycle", 0),
-        ("multi_agent_host_correlation", 0),
-        ("shell_lifecycle", 0),
-        ("exfiltration_lifecycle", 0),
-        ("beacon_lost_agent_stall", 1),
-    ]
+    # 1. Clean Operations -> run-01
+    res1 = client.post(
+        "/api/v1/c2/runs/clean/execute",
+        params={"campaign_id": camp, "seed": 42},
+    )
+    assert res1.status_code == 200, res1.text
+    d1 = res1.json()
+    assert d1["run_id"] == "run-01"
+    assert d1["final_outcome"] == "SUCCESS"
+    assert d1["watchdog_events_emitted"] == 0
 
-    for sc, expected_watchdog_count in scenarios:
-        camp = f"camp-test-{sc}"
-        res = client.post(
-            f"/api/v1/c2/scenarios/{sc}/run",
-            params={"campaign_id": camp, "run_id": "run-01", "seed": 100},
-        )
-        assert res.status_code == 200, f"Scenario {sc} failed: {res.text}"
-        data = res.json()
-        assert data["status"] == "success"
-        assert data["is_simulated"] is True
-        assert data["provenance"] == "simulated"
-        assert data["accepted_count"] > 0
+    alerts1 = client.get(f"/api/v1/analytics/alerts?campaign_id={camp}&run_id=run-01").json()
+    assert alerts1["total_active"] == 0
+    assert alerts1["total_historical"] == 0
 
-        clock.advance(2)
-        emitted = engine.check_watchdogs(campaign_id=camp, run_id="run-01")
-        assert len(emitted) == expected_watchdog_count, (
-            f"Scenario {sc}: expected {expected_watchdog_count} watchdog events, got {len(emitted)}"
-        )
+    # 2. Hostile Operations -> run-02
+    res2 = client.post(
+        "/api/v1/c2/runs/hostile/execute",
+        params={"campaign_id": camp, "seed": 42},
+    )
+    assert res2.status_code == 200, res2.text
+    d2 = res2.json()
+    assert d2["run_id"] == "run-02"
+    assert d2["watchdog_events_emitted"] >= 3  # silent-drop agent + stalled task/shell/exfil
+
+    alerts2 = client.get(f"/api/v1/analytics/alerts?campaign_id={camp}&run_id=run-02").json()
+    assert alerts2["total_active"] + alerts2["total_historical"] >= 5
 
 
 def test_multi_run_comparison_endpoint(app_client):
-    """Verifies that GET /analytics/campaigns/{campaign_id}/compare compares two C2 runs."""
+    """Verifies Run 01 (clean) vs Run 02 (hostile) comparison within the same Campaign."""
     client, engine, clock = app_client
     campaign_id = "camp-comparison-01"
 
-    res_a = client.post(
-        "/api/v1/c2/scenarios/normal_c2_lifecycle/run",
-        params={"campaign_id": campaign_id, "run_id": "run-01", "seed": 1},
-    )
+    res_a = client.post("/api/v1/c2/runs/clean/execute", params={"campaign_id": campaign_id, "seed": 42})
     assert res_a.status_code == 200
 
-    res_b = client.post(
-        "/api/v1/c2/scenarios/beacon_lost_agent_stall/run",
-        params={"campaign_id": campaign_id, "run_id": "run-02", "seed": 2},
-    )
+    res_b = client.post("/api/v1/c2/runs/hostile/execute", params={"campaign_id": campaign_id, "seed": 42})
     assert res_b.status_code == 200
-
-    clock.advance(3)
-    engine.check_watchdogs(campaign_id=campaign_id, run_id="run-02")
 
     comp_res = client.get(f"/api/v1/analytics/campaigns/{campaign_id}/compare?run_a=run-01&run_b=run-02")
     assert comp_res.status_code == 200
@@ -101,5 +93,8 @@ def test_multi_run_comparison_endpoint(app_client):
     assert comp_data["campaign_id"] == campaign_id
     assert comp_data["run_a"]["run_id"] == "run-01"
     assert comp_data["run_b"]["run_id"] == "run-02"
+    assert comp_data["run_a"]["tasks_completed"] == 9
+    assert comp_data["run_a"]["tasks_failed"] == 0
+    assert comp_data["run_b"]["tasks_failed"] == 4
+    assert comp_data["run_b"]["stalled_entities"] >= 1
     assert comp_data["provenance_compatible"] is True
-    assert comp_data["differences"]["stalled_entities_delta"] == 1
